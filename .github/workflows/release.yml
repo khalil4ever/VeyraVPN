@@ -23,12 +23,13 @@ jobs:
           java-version: '17'
 
       - name: Decode release keystore from secret
-        if: ${{ secrets.VEYRA_KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.VEYRA_KEYSTORE_BASE64 }}
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/veyravpn-release.jks"
-          echo "VEYRA_KEYSTORE_PATH=$RUNNER_TEMP/veyravpn-release.jks" >> "$GITHUB_ENV"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/veyravpn-release.jks"
+            echo "VEYRA_KEYSTORE_PATH=$RUNNER_TEMP/veyravpn-release.jks" >> "$GITHUB_ENV"
+          fi
 
       - name: Run unit tests & build release APK
         env:
