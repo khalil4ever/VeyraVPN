@@ -1,0 +1,1006 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.data.api.VpnFeedApiService
+import com.example.data.api.VpnFeedResponse
+import com.example.data.api.VpnServerDto
+import com.example.data.preferences.DnsProvider
+import com.example.data.preferences.ThemeMode
+import com.example.data.preferences.UdpForwardMode
+import com.example.data.preferences.UserPreferences
+import com.example.data.preferences.UserPreferencesRepository
+import com.example.data.repository.FeedLoadResult
+import com.example.data.repository.ProbeResult
+import com.example.data.repository.VpnRepository
+import com.example.vpn.AegisVpnService
+import com.example.vpn.ConnectionStatus
+import com.example.vpn.MobileIpInfo
+import com.example.vpn.NetworkIpMonitor
+import com.example.vpn.PayloadHandshakeHelper
+import com.example.vpn.VpnStateHolder
+import com.example.vpn.VpnTunnelState
+import com.khalil4ever.veyravpn.license.LicenseOutcome
+import com.khalil4ever.veyravpn.license.LicenseRepository
+import com.khalil4ever.veyravpn.license.StoredLicenseSession
+import com.khalil4ever.veyravpn.update.GitHubUpdateCheckResult
+import com.khalil4ever.veyravpn.update.GitHubUpdateRepository
+import com.khalil4ever.veyravpn.update.ResolvedGitHubUpdate
+import com.khalil4ever.veyravpn.update.VerifiedApkDownloadResult
+import java.io.File
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import okhttp3.Call
+
+enum class AppUpdateDownloadStatus {
+    IDLE,
+    DOWNLOADING,
+    VERIFIED_READY,
+    FAILED
+}
+
+data class AppUpdateUiState(
+    val currentVersionCode: Int = BuildConfig.VERSION_CODE,
+    val currentVersionName: String = BuildConfig.VERSION_NAME,
+    val isChecking: Boolean = false,
+    val checkProgress: Float = 0f,
+    val statusMessage: String? = null,
+    val availableUpdate: ResolvedGitHubUpdate? = null,
+    val errorMessage: String? = null,
+    val downloadStatus: AppUpdateDownloadStatus = AppUpdateDownloadStatus.IDLE,
+    val downloadStage: String = "",
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val downloadProgress: Float = 0f,
+    val verifiedApkPath: String? = null,
+    val verifiedSha256: String? = null,
+    val verifiedSignerSha256: String? = null,
+    val downloadError: String? = null,
+    val installError: String? = null
+)
+
+data class LicenseUiState(
+    val isCheckingInitial: Boolean = true,
+    val isWorking: Boolean = false,
+    val isActivated: Boolean = false,
+    val verifiedOnline: Boolean = false,
+    val session: StoredLicenseSession? = null,
+    val installationId: String = "",
+    val errorMessage: String? = null,
+    val statusMessage: String? = null
+)
+
+data class FeedMetadata(
+    val versionCode: Int,
+    val versionName: String,
+    val releaseChannel: String,
+    val releaseNotes: String,
+    val updatedAt: String,
+    val totalServers: Int,
+    val activeServers: Int
+)
+
+data class UiBannerNotice(
+    val id: Long,
+    val message: String
+)
+
+data class VpnUiState(
+    val license: LicenseUiState = LicenseUiState(),
+    val isFeedLoading: Boolean = true,
+    val isCheckingConfigUpdate: Boolean = false,
+    val feedError: String? = null,
+    val feedFromCache: Boolean = false,
+    val configUpdateStatus: String? = null,
+    val bannerNotice: UiBannerNotice? = null,
+    val feedMetadata: FeedMetadata? = null,
+    val servers: List<VpnServerDto> = emptyList(),
+    val selectedServerId: String? = null,
+    val searchQuery: String = "",
+    val selectedCategory: String = "All",
+    val latencyMap: Map<String, ProbeResult> = emptyMap(),
+    val isBenchmarking: Boolean = false,
+    val mobileIpInfo: MobileIpInfo = MobileIpInfo(),
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(),
+    val preferences: UserPreferences = UserPreferences(),
+    val tunnelState: VpnTunnelState = VpnTunnelState(),
+    val isDisconnecting: Boolean = false
+) {
+    val selectedServer: VpnServerDto?
+        get() = servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
+
+    val categories: List<String>
+        get() {
+            val dynamic = servers
+                .mapNotNull { it.category.takeIf { cat -> cat.isNotBlank() } }
+                .distinct()
+            return listOf("All") + dynamic
+        }
+
+    val filteredServers: List<VpnServerDto>
+        get() = servers.filter { server ->
+            val categoryMatch = selectedCategory == "All" ||
+                server.category.equals(selectedCategory, ignoreCase = true)
+            val trimmed = searchQuery.trim()
+            val queryMatch = trimmed.isEmpty() ||
+                server.profileName.contains(trimmed, ignoreCase = true) ||
+                server.regionName.contains(trimmed, ignoreCase = true) ||
+                server.regionCode.contains(trimmed, ignoreCase = true) ||
+                server.protocolLabel.contains(trimmed, ignoreCase = true)
+            categoryMatch && queryMatch
+        }
+}
+
+class VpnViewModel(application: Application) : AndroidViewModel(application) {
+
+    private data class FeedUiSlice(
+        val isLoading: Boolean = true,
+        val isCheckingUpdate: Boolean = false,
+        val error: String? = null,
+        val fromCache: Boolean = false,
+        val configUpdateStatus: String? = null,
+        val bannerNotice: UiBannerNotice? = null,
+        val metadata: FeedMetadata? = null,
+        val servers: List<VpnServerDto> = emptyList(),
+        val searchQuery: String = "",
+        val selectedCategory: String = "All",
+        val latencyMap: Map<String, ProbeResult> = emptyMap(),
+        val isBenchmarking: Boolean = false
+    )
+
+    private data class CombinedCore(
+        val feed: FeedUiSlice,
+        val prefs: UserPreferences,
+        val tunnel: VpnTunnelState,
+        val selectedOverride: String?,
+        val mobileIp: MobileIpInfo
+    )
+
+    private val preferencesRepository = UserPreferencesRepository(application)
+    private val apiService = VpnFeedApiService.create()
+    private val vpnRepository = VpnRepository(apiService, preferencesRepository)
+    private val githubUpdateRepository = GitHubUpdateRepository()
+    private val licenseRepository = LicenseRepository(application)
+
+    private val feedSlice = MutableStateFlow(FeedUiSlice())
+    private val appUpdateSlice = MutableStateFlow(AppUpdateUiState())
+    private val licenseSlice = MutableStateFlow(
+        LicenseUiState(installationId = licenseRepository.getInstallationId())
+    )
+    private val mobileIpState = MutableStateFlow(NetworkIpMonitor.resolveCurrentMobileIp(application))
+    private val selectedServerOverride = MutableStateFlow<String?>(null)
+    private val isDisconnectingState = MutableStateFlow(false)
+
+    private var lastConfigCheckEpochMs: Long = 0L
+    private var lastAppUpdateCheckEpochMs: Long = 0L
+    private var lastLicenseVerifyEpochMs: Long = 0L
+    private var pendingConnectJob: Job? = null
+    private var apkDownloadJob: Job? = null
+    private var activeDownloadCall: Call? = null
+
+    val uiState: StateFlow<VpnUiState> = combine(
+        feedSlice,
+        preferencesRepository.preferencesFlow,
+        VpnStateHolder.state,
+        selectedServerOverride,
+        mobileIpState
+    ) { feed, prefs, tunnel, selectedOverride, mobileIp ->
+        CombinedCore(feed, prefs, tunnel, selectedOverride, mobileIp)
+    }.combine(appUpdateSlice) { core, update ->
+        core to update
+    }.combine(licenseSlice) { (core, update), lic ->
+        Triple(core, update, lic)
+    }.combine(isDisconnectingState) { (core, update, lic), disconnecting ->
+        val feed = core.feed
+        val prefs = core.prefs
+        val tunnel = core.tunnel
+
+        val candidateSelectedId = core.selectedOverride ?: prefs.selectedServerId
+        val resolvedSelectedId = candidateSelectedId
+            ?.takeIf { id -> feed.servers.any { it.id == id } }
+            ?: feed.servers.firstOrNull()?.id
+
+        VpnUiState(
+            license = lic,
+            isFeedLoading = feed.isLoading,
+            isCheckingConfigUpdate = feed.isCheckingUpdate,
+            feedError = feed.error,
+            feedFromCache = feed.fromCache,
+            configUpdateStatus = feed.configUpdateStatus,
+            bannerNotice = feed.bannerNotice,
+            feedMetadata = feed.metadata,
+            servers = feed.servers,
+            selectedServerId = resolvedSelectedId,
+            searchQuery = feed.searchQuery,
+            selectedCategory = feed.selectedCategory,
+            latencyMap = feed.latencyMap,
+            isBenchmarking = feed.isBenchmarking,
+            mobileIpInfo = core.mobileIp,
+            appUpdate = update,
+            preferences = prefs,
+            tunnelState = tunnel,
+            isDisconnecting = disconnecting && tunnel.status != ConnectionStatus.DISCONNECTED
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = VpnUiState(
+            license = licenseSlice.value,
+            mobileIpInfo = mobileIpState.value
+        )
+    )
+
+    init {
+        viewModelScope.launch {
+            VpnStateHolder.state.collect { tunnel ->
+                if (tunnel.status == ConnectionStatus.DISCONNECTED || tunnel.status == ConnectionStatus.ERROR) {
+                    isDisconnectingState.value = false
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            NetworkIpMonitor.observeMobileIp(getApplication()).collect { info ->
+                val prev = mobileIpState.value
+                mobileIpState.value = info
+                if (prev.networkType != info.networkType || prev.isConnected != info.isConnected) {
+                    PayloadHandshakeHelper.clearHostCache()
+                }
+                if (!prev.isConnected && info.isConnected && licenseSlice.value.isActivated) {
+                    if (feedSlice.value.servers.isEmpty() || feedSlice.value.error != null) {
+                        checkForConfigUpdate(userInitiated = false)
+                    }
+                    verifyLicenseIfDue()
+                }
+            }
+        }
+
+        // Initial license check against Keystore + Backend
+        viewModelScope.launch {
+            initializeLicenseState()
+        }
+
+        // Load cached server feed immediately & start periodic sync
+        viewModelScope.launch {
+            val cached = vpnRepository.getCachedFeed()
+            if (cached != null) {
+                applyFeed(
+                    feed = cached,
+                    fromCache = true,
+                    isLoading = false,
+                    statusMessage = "Loaded cached Config #${cached.versionCode}"
+                )
+                ensureSelectedServer(feedSlice.value.servers)
+            }
+            checkForConfigUpdate(userInitiated = false)
+            while (true) {
+                delay(60_000L)
+                if (licenseSlice.value.isActivated) {
+                    checkForConfigUpdate(userInitiated = false)
+                }
+            }
+        }
+
+        // Initial background GitHub Releases check
+        viewModelScope.launch {
+            checkForAppUpdateInternal(userInitiated = false)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Licensing (Phase 5)
+    // -------------------------------------------------------------------------
+
+    private suspend fun initializeLicenseState() {
+        val local = licenseRepository.getLocalSession()
+        val installId = licenseRepository.getInstallationId()
+        if (local == null || !local.isActivatedLocally) {
+            licenseSlice.value = LicenseUiState(
+                isCheckingInitial = false,
+                isActivated = false,
+                installationId = installId
+            )
+            return
+        }
+
+        // Optimistically show cached state while verifying online
+        licenseSlice.value = LicenseUiState(
+            isCheckingInitial = true,
+            isActivated = true,
+            verifiedOnline = false,
+            session = local,
+            installationId = installId,
+            statusMessage = "Verifying device license…"
+        )
+        verifyLicenseInternal(userInitiated = false)
+    }
+
+    fun activateLicense(rawKey: String) {
+        if (licenseSlice.value.isWorking) return
+        viewModelScope.launch {
+            licenseSlice.update {
+                it.copy(
+                    isWorking = true,
+                    errorMessage = null,
+                    statusMessage = "Activating license on this device…"
+                )
+            }
+            when (val outcome = licenseRepository.activateLicense(rawKey)) {
+                is LicenseOutcome.Active -> {
+                    lastLicenseVerifyEpochMs = System.currentTimeMillis()
+                    licenseSlice.value = LicenseUiState(
+                        isCheckingInitial = false,
+                        isWorking = false,
+                        isActivated = true,
+                        verifiedOnline = true,
+                        session = outcome.session,
+                        installationId = outcome.session.installationId,
+                        errorMessage = null,
+                        statusMessage = "License activated and bound to this device."
+                    )
+                    if (feedSlice.value.servers.isEmpty()) {
+                        checkForConfigUpdate(userInitiated = false)
+                    }
+                }
+
+                is LicenseOutcome.Rejected -> {
+                    licenseSlice.update {
+                        it.copy(
+                            isCheckingInitial = false,
+                            isWorking = false,
+                            isActivated = false,
+                            errorMessage = outcome.message,
+                            statusMessage = null
+                        )
+                    }
+                }
+
+                is LicenseOutcome.NetworkError -> {
+                    licenseSlice.update {
+                        it.copy(
+                            isCheckingInitial = false,
+                            isWorking = false,
+                            errorMessage = outcome.message,
+                            statusMessage = null
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun verifyLicenseNow() {
+        if (licenseSlice.value.isWorking) return
+        viewModelScope.launch {
+            verifyLicenseInternal(userInitiated = true)
+        }
+    }
+
+    fun verifyLicenseIfDue() {
+        if (!licenseSlice.value.isActivated || licenseSlice.value.isWorking) return
+        val elapsed = System.currentTimeMillis() - lastLicenseVerifyEpochMs
+        if (elapsed >= 300_000L) {
+            viewModelScope.launch {
+                verifyLicenseInternal(userInitiated = false)
+            }
+        }
+    }
+
+    private suspend fun verifyLicenseInternal(userInitiated: Boolean) {
+        lastLicenseVerifyEpochMs = System.currentTimeMillis()
+        licenseSlice.update { it.copy(isWorking = true, errorMessage = null) }
+        when (val outcome = licenseRepository.verifyExistingLicense()) {
+            is LicenseOutcome.Active -> {
+                licenseSlice.value = LicenseUiState(
+                    isCheckingInitial = false,
+                    isWorking = false,
+                    isActivated = true,
+                    verifiedOnline = true,
+                    session = outcome.session,
+                    installationId = outcome.session.installationId,
+                    statusMessage = "Verified online"
+                )
+                if (userInitiated) emitNotice("License verified on this device.")
+            }
+
+            is LicenseOutcome.Rejected -> {
+                // Immediately terminate any active VPN tunnel when backend rejects license
+                val status = VpnStateHolder.state.value.status
+                if (status != ConnectionStatus.DISCONNECTED && status != ConnectionStatus.ERROR) {
+                    AegisVpnService.disconnectInvalidSubscription(getApplication(), outcome.message)
+                }
+                licenseSlice.value = LicenseUiState(
+                    isCheckingInitial = false,
+                    isWorking = false,
+                    isActivated = false,
+                    verifiedOnline = false,
+                    session = null,
+                    installationId = licenseRepository.getInstallationId(),
+                    errorMessage = outcome.message
+                )
+            }
+
+            is LicenseOutcome.NetworkError -> {
+                val fallback = outcome.fallbackSession
+                if (fallback != null) {
+                    licenseSlice.value = LicenseUiState(
+                        isCheckingInitial = false,
+                        isWorking = false,
+                        isActivated = true,
+                        verifiedOnline = false,
+                        session = fallback,
+                        installationId = fallback.installationId,
+                        statusMessage = "Offline grace active"
+                    )
+                    if (userInitiated) emitNotice(outcome.message)
+                } else {
+                    licenseSlice.value = LicenseUiState(
+                        isCheckingInitial = false,
+                        isWorking = false,
+                        isActivated = false,
+                        verifiedOnline = false,
+                        session = null,
+                        installationId = licenseRepository.getInstallationId(),
+                        errorMessage = outcome.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun deactivateLocalLicense() {
+        disconnectVpn()
+        licenseRepository.deactivateLocalSession()
+        licenseSlice.value = LicenseUiState(
+            isCheckingInitial = false,
+            isWorking = false,
+            isActivated = false,
+            verifiedOnline = false,
+            session = null,
+            installationId = licenseRepository.getInstallationId(),
+            statusMessage = "Signed out of license on this device."
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // GitHub Releases Updater (Phase 4)
+    // -------------------------------------------------------------------------
+
+    fun checkForAppUpdateIfDue() {
+        val elapsed = System.currentTimeMillis() - lastAppUpdateCheckEpochMs
+        if (elapsed >= 900_000L && !appUpdateSlice.value.isChecking) {
+            viewModelScope.launch {
+                checkForAppUpdateInternal(userInitiated = false)
+            }
+        }
+    }
+
+    fun checkForAppUpdate(userInitiated: Boolean = true) {
+        if (appUpdateSlice.value.isChecking) return
+        viewModelScope.launch {
+            checkForAppUpdateInternal(userInitiated)
+        }
+    }
+
+    private suspend fun checkForAppUpdateInternal(userInitiated: Boolean) {
+        lastAppUpdateCheckEpochMs = System.currentTimeMillis()
+        appUpdateSlice.update {
+            it.copy(
+                isChecking = true,
+                checkProgress = 0.15f,
+                statusMessage = "Checking GitHub Releases…",
+                errorMessage = null,
+                installError = null
+            )
+        }
+
+        when (val result = githubUpdateRepository.checkForUpdate { progress, stage ->
+            appUpdateSlice.update { it.copy(checkProgress = progress, statusMessage = stage) }
+        }) {
+            is GitHubUpdateCheckResult.UpdateAvailable -> {
+                appUpdateSlice.update { current ->
+                    val changed = current.availableUpdate?.versionCode != result.update.versionCode
+                    current.copy(
+                        isChecking = false,
+                        checkProgress = 1f,
+                        statusMessage = "Version ${result.update.versionName} (build #${result.update.versionCode}) available",
+                        availableUpdate = result.update,
+                        errorMessage = null,
+                        downloadStatus = if (changed) AppUpdateDownloadStatus.IDLE else current.downloadStatus,
+                        downloadedBytes = if (changed) 0L else current.downloadedBytes,
+                        totalBytes = if (changed) result.update.apkSizeBytes else current.totalBytes,
+                        downloadProgress = if (changed) 0f else current.downloadProgress,
+                        verifiedApkPath = if (changed) null else current.verifiedApkPath,
+                        verifiedSha256 = if (changed) null else current.verifiedSha256,
+                        verifiedSignerSha256 = if (changed) null else current.verifiedSignerSha256,
+                        downloadError = if (changed) null else current.downloadError
+                    )
+                }
+            }
+
+            is GitHubUpdateCheckResult.UpToDate -> {
+                appUpdateSlice.update {
+                    it.copy(
+                        isChecking = false,
+                        checkProgress = 1f,
+                        statusMessage = "You are on the latest version (v${result.currentVersionName})",
+                        availableUpdate = null,
+                        errorMessage = null
+                    )
+                }
+                if (userInitiated) emitNotice("Veyra VPN v${result.currentVersionName} is up to date.")
+            }
+
+            is GitHubUpdateCheckResult.Error -> {
+                appUpdateSlice.update {
+                    it.copy(
+                        isChecking = false,
+                        checkProgress = 0f,
+                        statusMessage = result.message,
+                        errorMessage = result.message
+                    )
+                }
+                if (userInitiated) emitNotice(result.message)
+            }
+        }
+    }
+
+    fun startAppUpdateDownload() {
+        val update = appUpdateSlice.value.availableUpdate ?: return
+        if (appUpdateSlice.value.downloadStatus == AppUpdateDownloadStatus.DOWNLOADING) return
+
+        val netInfo = refreshMobileIp()
+        if (!netInfo.isConnected) {
+            appUpdateSlice.update {
+                it.copy(
+                    downloadStatus = AppUpdateDownloadStatus.FAILED,
+                    downloadError = "No network connection. Connect to Wi-Fi or Mobile Data and retry."
+                )
+            }
+            return
+        }
+
+        activeDownloadCall?.cancel()
+        apkDownloadJob?.cancel()
+
+        val updatesDir = File(getApplication<Application>().cacheDir, "updates").apply { mkdirs() }
+        val targetName = "VeyraVPN-v${update.versionName}-b${update.versionCode}.apk"
+        updatesDir.listFiles()?.forEach { f ->
+            if (f.name.endsWith(".part") || f.name != targetName) runCatching { f.delete() }
+        }
+        val destFile = File(updatesDir, targetName)
+
+        appUpdateSlice.update {
+            it.copy(
+                downloadStatus = AppUpdateDownloadStatus.DOWNLOADING,
+                downloadStage = "Connecting to GitHub…",
+                downloadedBytes = 0L,
+                totalBytes = update.apkSizeBytes,
+                downloadProgress = 0f,
+                verifiedApkPath = null,
+                verifiedSha256 = null,
+                verifiedSignerSha256 = null,
+                downloadError = null,
+                installError = null
+            )
+        }
+
+        apkDownloadJob = viewModelScope.launch {
+            val result = githubUpdateRepository.downloadAndVerifyApk(
+                context = getApplication(),
+                update = update,
+                destinationFile = destFile,
+                onCallCreated = { call -> activeDownloadCall = call },
+                onProgress = { downloaded, total, stage ->
+                    val pct = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    appUpdateSlice.update { current ->
+                        if (current.downloadStatus == AppUpdateDownloadStatus.DOWNLOADING) {
+                            current.copy(
+                                downloadedBytes = downloaded,
+                                totalBytes = total,
+                                downloadProgress = pct,
+                                downloadStage = stage
+                            )
+                        } else current
+                    }
+                }
+            )
+            activeDownloadCall = null
+
+            when (result) {
+                is VerifiedApkDownloadResult.VerifiedSuccess -> {
+                    appUpdateSlice.update {
+                        it.copy(
+                            downloadStatus = AppUpdateDownloadStatus.VERIFIED_READY,
+                            downloadStage = "SHA-256 & signing certificate verified",
+                            downloadedBytes = result.totalBytes,
+                            totalBytes = result.totalBytes,
+                            downloadProgress = 1f,
+                            verifiedApkPath = result.file.absolutePath,
+                            verifiedSha256 = result.sha256Hex,
+                            verifiedSignerSha256 = result.signerSha256Hex,
+                            downloadError = null
+                        )
+                    }
+                }
+
+                VerifiedApkDownloadResult.Cancelled -> {
+                    appUpdateSlice.update {
+                        it.copy(
+                            downloadStatus = AppUpdateDownloadStatus.IDLE,
+                            downloadStage = "",
+                            downloadedBytes = 0L,
+                            downloadProgress = 0f,
+                            downloadError = null
+                        )
+                    }
+                }
+
+                is VerifiedApkDownloadResult.Failure -> {
+                    appUpdateSlice.update {
+                        it.copy(
+                            downloadStatus = AppUpdateDownloadStatus.FAILED,
+                            downloadStage = "",
+                            downloadError = result.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        activeDownloadCall?.cancel()
+        activeDownloadCall = null
+        apkDownloadJob?.cancel()
+        apkDownloadJob = null
+        appUpdateSlice.update {
+            it.copy(
+                downloadStatus = AppUpdateDownloadStatus.IDLE,
+                downloadStage = "",
+                downloadedBytes = 0L,
+                downloadProgress = 0f,
+                downloadError = null
+            )
+        }
+    }
+
+    fun installVerifiedUpdate(context: Context) {
+        val path = appUpdateSlice.value.verifiedApkPath ?: return
+        val file = File(path)
+        if (!file.exists()) {
+            appUpdateSlice.update {
+                it.copy(
+                    downloadStatus = AppUpdateDownloadStatus.FAILED,
+                    downloadError = "Verified APK file was removed from cache. Download again."
+                )
+            }
+            return
+        }
+        val res = GitHubUpdateRepository.launchApkInstaller(context, file)
+        appUpdateSlice.update {
+            it.copy(installError = res.exceptionOrNull()?.message)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Preserved VPN Feed, Servers & Tunnel Controls
+    // -------------------------------------------------------------------------
+
+    fun refreshMobileIp(): MobileIpInfo {
+        val updated = NetworkIpMonitor.resolveCurrentMobileIp(getApplication())
+        mobileIpState.value = updated
+        return updated
+    }
+
+    fun checkForConfigUpdateIfDue() {
+        if (!licenseSlice.value.isActivated) return
+        val elapsed = System.currentTimeMillis() - lastConfigCheckEpochMs
+        if (elapsed >= 15_000L && !feedSlice.value.isCheckingUpdate) {
+            checkForConfigUpdate(userInitiated = false)
+        }
+    }
+
+    fun refreshFeed() {
+        checkForConfigUpdate(userInitiated = true)
+    }
+
+    private fun checkForConfigUpdate(userInitiated: Boolean) {
+        if (feedSlice.value.isCheckingUpdate) return
+        viewModelScope.launch {
+            lastConfigCheckEpochMs = System.currentTimeMillis()
+            val hasExisting = feedSlice.value.servers.isNotEmpty()
+            feedSlice.update {
+                it.copy(
+                    isLoading = !hasExisting,
+                    isCheckingUpdate = true,
+                    error = if (hasExisting) null else it.error,
+                    configUpdateStatus = "Syncing server configurations…"
+                )
+            }
+
+            when (val result = vpnRepository.fetchVpnFeed()) {
+                is FeedLoadResult.Updated -> {
+                    val statusMsg = if (result.previousVersion != null) {
+                        "Updated to Config #${result.newVersion}"
+                    } else {
+                        "Config #${result.newVersion} active"
+                    }
+                    applyFeed(result.feed, fromCache = false, isLoading = false, statusMessage = statusMsg)
+                    ensureSelectedServer(feedSlice.value.servers)
+                    if (userInitiated) emitNotice("Synced ${feedSlice.value.servers.size} servers (Config #${result.newVersion}).")
+                    benchmarkServers(feedSlice.value.servers)
+                }
+
+                is FeedLoadResult.UpToDate -> {
+                    if (feedSlice.value.servers.isEmpty()) {
+                        applyFeed(result.feed, fromCache = false, isLoading = false, statusMessage = "Config #${result.currentVersion} up to date")
+                        ensureSelectedServer(feedSlice.value.servers)
+                        benchmarkServers(feedSlice.value.servers)
+                    } else {
+                        feedSlice.update {
+                            it.copy(
+                                isLoading = false,
+                                isCheckingUpdate = false,
+                                error = null,
+                                fromCache = false,
+                                configUpdateStatus = "Config #${result.currentVersion} up to date"
+                            )
+                        }
+                        if (feedSlice.value.latencyMap.isEmpty()) {
+                            benchmarkServers(feedSlice.value.servers)
+                        }
+                    }
+                    if (userInitiated) emitNotice("Server list is already up to date (Config #${result.currentVersion}).")
+                }
+
+                is FeedLoadResult.CachedFallback -> {
+                    if (feedSlice.value.servers.isEmpty()) {
+                        applyFeed(result.feed, fromCache = true, isLoading = false, statusMessage = result.reason)
+                        ensureSelectedServer(feedSlice.value.servers)
+                    } else {
+                        feedSlice.update {
+                            it.copy(
+                                isLoading = false,
+                                isCheckingUpdate = false,
+                                fromCache = true,
+                                configUpdateStatus = result.reason
+                            )
+                        }
+                    }
+                    if (userInitiated) emitNotice(result.reason)
+                }
+
+                is FeedLoadResult.Error -> {
+                    feedSlice.update {
+                        it.copy(
+                            isLoading = false,
+                            isCheckingUpdate = false,
+                            error = result.message,
+                            configUpdateStatus = result.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyFeed(
+        feed: VpnFeedResponse,
+        fromCache: Boolean,
+        isLoading: Boolean,
+        statusMessage: String?
+    ) {
+        val candidates = feed.activeConfigs.ifEmpty { feed.servers }
+        val activeList = candidates.filter { it.enabled }
+        val resolvedServers = activeList.ifEmpty { feed.servers }
+
+        feedSlice.update { current ->
+            current.copy(
+                isLoading = isLoading,
+                isCheckingUpdate = false,
+                error = null,
+                fromCache = fromCache,
+                configUpdateStatus = statusMessage,
+                metadata = FeedMetadata(
+                    versionCode = feed.versionCode,
+                    versionName = feed.versionName,
+                    releaseChannel = feed.releaseChannel,
+                    releaseNotes = feed.effectiveNotice,
+                    updatedAt = feed.updatedAt,
+                    totalServers = feed.totalServers,
+                    activeServers = feed.activeServers
+                ),
+                servers = resolvedServers
+            )
+        }
+    }
+
+    private suspend fun ensureSelectedServer(resolvedList: List<VpnServerDto>) {
+        val storedId = selectedServerOverride.value
+            ?: preferencesRepository.preferencesFlow.first().selectedServerId
+        if (storedId == null || resolvedList.none { it.id == storedId }) {
+            val preferred = resolvedList.firstOrNull {
+                it.protocol.contains("vless", ignoreCase = true)
+            } ?: resolvedList.firstOrNull()
+            if (preferred != null) {
+                selectedServerOverride.value = preferred.id
+                preferencesRepository.setSelectedServerId(preferred.id)
+            }
+        }
+    }
+
+    fun benchmarkServers(serversOverride: List<VpnServerDto>? = null) {
+        val list = serversOverride ?: feedSlice.value.servers
+        if (list.isEmpty()) return
+        viewModelScope.launch {
+            feedSlice.update { it.copy(isBenchmarking = true) }
+            val results = vpnRepository.benchmarkAllServers(list)
+            feedSlice.update { it.copy(latencyMap = results, isBenchmarking = false) }
+        }
+    }
+
+    fun pingSingleServer(server: VpnServerDto) {
+        viewModelScope.launch {
+            val probe = vpnRepository.probeServer(server)
+            feedSlice.update { current ->
+                current.copy(latencyMap = current.latencyMap + (server.id to probe))
+            }
+        }
+    }
+
+    fun selectServer(server: VpnServerDto) {
+        selectedServerOverride.value = server.id
+        VpnStateHolder.onServerSelected(server)
+        viewModelScope.launch {
+            preferencesRepository.setSelectedServerId(server.id)
+        }
+    }
+
+    fun startVpnConnection(serverId: String? = null) {
+        if (!licenseSlice.value.isActivated) {
+            VpnStateHolder.setError(null, "Activate your Veyra VPN license key before connecting.")
+            return
+        }
+        val servers = feedSlice.value.servers
+        val target = serverId?.let { id -> servers.firstOrNull { it.id == id } }
+            ?: selectedServerOverride.value?.let { id -> servers.firstOrNull { it.id == id } }
+            ?: uiState.value.selectedServer
+
+        val netInfo = refreshMobileIp()
+        if (!netInfo.isConnected) {
+            pendingConnectJob?.cancel()
+            VpnStateHolder.setError(target, "No network connection. Connect to Wi-Fi or Mobile Data and try again.")
+            return
+        }
+
+        if (target == null) {
+            val msg = if (feedSlice.value.isLoading) {
+                "Syncing server configurations… Please wait a moment and tap Connect again."
+            } else {
+                "No VPN server available. Refreshing server list…"
+            }
+            VpnStateHolder.setError(null, msg)
+            if (!feedSlice.value.isLoading) refreshFeed()
+            return
+        }
+
+        isDisconnectingState.value = false
+        selectedServerOverride.value = target.id
+        val currentPrefs = uiState.value.preferences
+        VpnStateHolder.setConnecting(
+            server = target,
+            dnsIp = currentPrefs.dnsProvider.primaryIp,
+            strictAllTraffic = currentPrefs.strictAllTrafficRoute
+        )
+        VpnStateHolder.appendDiagnostic("Initiating Veyra tunnel on ${netInfo.networkType}…")
+
+        pendingConnectJob?.cancel()
+        pendingConnectJob = viewModelScope.launch {
+            preferencesRepository.setSelectedServerId(target.id)
+            PayloadHandshakeHelper.clearHostCache()
+            if (!isActive) return@launch
+            AegisVpnService.startConnect(getApplication(), target.id)
+        }
+    }
+
+    fun reconnectVpn(serverId: String? = null) {
+        if (!licenseSlice.value.isActivated) return
+        val servers = feedSlice.value.servers
+        val target = serverId?.let { id -> servers.firstOrNull { it.id == id } }
+            ?: VpnStateHolder.state.value.activeServer
+            ?: selectedServerOverride.value?.let { id -> servers.firstOrNull { it.id == id } }
+            ?: uiState.value.selectedServer
+
+        val netInfo = refreshMobileIp()
+        if (!netInfo.isConnected) {
+            pendingConnectJob?.cancel()
+            VpnStateHolder.setError(target, "No network connection. Connect to Wi-Fi or Mobile Data and try again.")
+            return
+        }
+
+        isDisconnectingState.value = false
+        if (target != null) {
+            selectedServerOverride.value = target.id
+            val currentPrefs = uiState.value.preferences
+            VpnStateHolder.setConnecting(
+                server = target,
+                dnsIp = currentPrefs.dnsProvider.primaryIp,
+                strictAllTraffic = currentPrefs.strictAllTrafficRoute
+            )
+            VpnStateHolder.appendDiagnostic("Reconnecting tunnel on ${netInfo.networkType}…")
+        }
+
+        pendingConnectJob?.cancel()
+        pendingConnectJob = viewModelScope.launch {
+            if (target != null) preferencesRepository.setSelectedServerId(target.id)
+            PayloadHandshakeHelper.clearHostCache()
+            if (!isActive) return@launch
+            AegisVpnService.reconnect(getApplication(), target?.id)
+        }
+    }
+
+    fun disconnectVpn() {
+        pendingConnectJob?.cancel()
+        pendingConnectJob = null
+        val status = VpnStateHolder.state.value.status
+        if (status == ConnectionStatus.CONNECTED) {
+            isDisconnectingState.value = true
+        }
+        AegisVpnService.disconnect(getApplication())
+        if (status == ConnectionStatus.CONNECTING || status == ConnectionStatus.RECONNECTING) {
+            isDisconnectingState.value = false
+            VpnStateHolder.setDisconnected("Connection cancelled")
+        }
+    }
+
+    fun reportNoNetworkError(server: VpnServerDto? = uiState.value.selectedServer) {
+        VpnStateHolder.setError(
+            server,
+            "No network connection. Connect to Wi-Fi or Mobile Data and try again."
+        )
+    }
+
+    fun emitNotice(message: String) {
+        feedSlice.update { it.copy(bannerNotice = UiBannerNotice(System.nanoTime(), message)) }
+    }
+
+    fun clearBannerNotice() {
+        feedSlice.update { it.copy(bannerNotice = null) }
+    }
+
+    fun updateSearchQuery(query: String) {
+        feedSlice.update { it.copy(searchQuery = query) }
+    }
+
+    fun selectCategory(category: String) {
+        feedSlice.update { it.copy(selectedCategory = category) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+    fun setDnsProvider(provider: DnsProvider) = viewModelScope.launch { preferencesRepository.setDnsProvider(provider) }
+    fun setStrictAllTrafficRoute(enabled: Boolean) = viewModelScope.launch { preferencesRepository.setStrictAllTrafficRoute(enabled) }
+    fun setVerifyHandshakeOnConnect(enabled: Boolean) = viewModelScope.launch { preferencesRepository.setVerifyHandshakeOnConnect(enabled) }
+    fun setAutoReconnectEnabled(enabled: Boolean) = viewModelScope.launch { preferencesRepository.setAutoReconnectEnabled(enabled) }
+    fun setReconnectOnNetworkChange(enabled: Boolean) = viewModelScope.launch { preferencesRepository.setReconnectOnNetworkChange(enabled) }
+    fun setKeepAliveEnabled(enabled: Boolean) = viewModelScope.launch { preferencesRepository.setKeepAliveEnabled(enabled) }
+    fun setReconnectMaxAttempts(maxAttempts: Int) = viewModelScope.launch { preferencesRepository.setReconnectMaxAttempts(maxAttempts) }
+    fun setUdpForwardMode(mode: UdpForwardMode) = viewModelScope.launch { preferencesRepository.setUdpForwardMode(mode) }
+    fun setUdpHelperEnabled(enabled: Boolean) = viewModelScope.launch { preferencesRepository.setUdpHelperEnabled(enabled) }
+    fun setUdpHelperAddress(address: String) = viewModelScope.launch { preferencesRepository.setUdpHelperAddress(address) }
+    fun setUdpHelperAllPorts(allPorts: Boolean) = viewModelScope.launch { preferencesRepository.setUdpHelperAllPorts(allPorts) }
+    fun setBlockQuicUdp(block: Boolean) = viewModelScope.launch { preferencesRepository.setBlockQuicUdp(block) }
+    fun setUdpSessionTimeoutSec(timeoutSec: Int) = viewModelScope.launch { preferencesRepository.setUdpSessionTimeoutSec(timeoutSec) }
+}
