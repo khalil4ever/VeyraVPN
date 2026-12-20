@@ -204,6 +204,7 @@ function formatPublicLicense(row) {
     status: row.revoked ? "revoked" : isExpired(row.expires_at) ? "expired" : row.status,
     activated_at: row.activated_at,
     expires_at: row.expires_at,
+    duration_days: row.duration_days,
     last_auth_at: row.last_auth_at,
     customer_ref: row.customer_ref || "",
     device_bound: Boolean(row.device_id_hash),
@@ -313,19 +314,26 @@ async function handleActivate(request, env, clientIpHash) {
   }
 
   // Case 3: Unused key -> atomic conditional bind enforcing one-device-only under concurrency
+  const computedExpiresAt = row.expires_at
+    ? row.expires_at
+    : (row.duration_days && Number(row.duration_days) > 0
+        ? new Date(Date.now() + Number(row.duration_days) * 24 * 60 * 60 * 1000).toISOString()
+        : null);
+
   const bindResult = await env.DB.prepare(
     `UPDATE licenses
      SET status = 'active',
          device_id_hash = ?,
          device_label = ?,
          activated_at = ?,
+         expires_at = ?,
          last_auth_at = ?
      WHERE license_id = ?
        AND status = 'unused'
        AND revoked = 0
        AND device_id_hash IS NULL`
   )
-    .bind(deviceIdHash, deviceLabel, now, now, row.license_id)
+    .bind(deviceIdHash, deviceLabel, now, computedExpiresAt, now, row.license_id)
     .run();
 
   if (!bindResult.meta || bindResult.meta.changes !== 1) {
@@ -453,7 +461,11 @@ async function handleAdminGenerate(request, env, clientIpHash) {
       return jsonResponse({ error: "INVALID_DAYS", message: "expires_in_days must be between 1 and 3650." }, 400);
     }
     durationDays = days;
-    expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+    // Start countdown on first device activation by default so short passes (1-day, 3-day, etc.)
+    // do not expire while sitting unused in inventory. Set fixed_expiry: true to expire from creation.
+    if (body.fixed_expiry === true) {
+      expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+    }
   }
 
   const created = [];
