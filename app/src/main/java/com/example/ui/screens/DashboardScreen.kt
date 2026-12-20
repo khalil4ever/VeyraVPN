@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.VpnUiState
 import com.example.ui.components.VeyraConnectButton
+import com.example.ui.components.VeyraIpNetworkCard
 import com.example.ui.components.VeyraLatencyBadge
 import com.example.ui.components.VeyraProtocolPill
 import com.example.ui.components.VeyraSurfaceCard
@@ -72,6 +73,8 @@ fun DashboardScreen(
     uiState: VpnUiState,
     onConnectToggle: () -> Unit,
     onReconnect: () -> Unit,
+    onRefreshPublicIp: () -> Unit,
+    onPublicIpCopied: (String) -> Unit,
     onOpenServers: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit,
@@ -337,6 +340,15 @@ fun DashboardScreen(
                 }
             }
         }
+
+        // IP Address & Network Status Card
+        VeyraIpNetworkCard(
+            mobileIpInfo = uiState.mobileIpInfo,
+            tunnelStatus = tunnel.status,
+            publicIpState = uiState.publicIp,
+            onRefreshIp = onRefreshPublicIp,
+            onIpCopied = onPublicIpCopied
+        )
 
         // Selected Server Shortcut Card
         VeyraSurfaceCard(onClick = onOpenServers) {

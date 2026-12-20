@@ -163,7 +163,7 @@ fun VeyraCopyMorphButton(
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)
         ) {
             Box(modifier = Modifier.size(16.dp), contentAlignment = Alignment.Center) {
                 if (checkProgress < 0.25f) {

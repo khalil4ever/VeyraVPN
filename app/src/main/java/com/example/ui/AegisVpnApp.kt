@@ -220,6 +220,8 @@ private fun VeyraMainShell(
                             viewModel.reconnectVpn()
                         }
                     },
+                    onRefreshPublicIp = { viewModel.refreshPublicIp(userInitiated = true) },
+                    onPublicIpCopied = { viewModel.emitNotice(it) },
                     onOpenServers = { navigateTopTab(VeyraRoutes.SERVERS) },
                     onOpenSettings = { navigateTopTab(VeyraRoutes.SETTINGS) },
                     onOpenAccount = { navigateTopTab(VeyraRoutes.ACCOUNT) },

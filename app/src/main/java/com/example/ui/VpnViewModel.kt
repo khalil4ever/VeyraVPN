@@ -26,6 +26,8 @@ import com.example.vpn.VpnTunnelState
 import com.khalil4ever.veyravpn.license.LicenseOutcome
 import com.khalil4ever.veyravpn.license.LicenseRepository
 import com.khalil4ever.veyravpn.license.StoredLicenseSession
+import com.khalil4ever.veyravpn.network.PublicIpLookupResult
+import com.khalil4ever.veyravpn.network.PublicIpRepository
 import com.khalil4ever.veyravpn.update.GitHubUpdateCheckResult
 import com.khalil4ever.veyravpn.update.GitHubUpdateRepository
 import com.khalil4ever.veyravpn.update.ResolvedGitHubUpdate
@@ -97,6 +99,15 @@ data class UiBannerNotice(
     val message: String
 )
 
+data class PublicIpUiState(
+    val ipAddress: String? = null,
+    val countryCode: String? = null,
+    val viaVpnTunnel: Boolean = false,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val lastUpdatedEpochMs: Long = 0L
+)
+
 data class VpnUiState(
     val license: LicenseUiState = LicenseUiState(),
     val isFeedLoading: Boolean = true,
@@ -113,6 +124,7 @@ data class VpnUiState(
     val latencyMap: Map<String, ProbeResult> = emptyMap(),
     val isBenchmarking: Boolean = false,
     val mobileIpInfo: MobileIpInfo = MobileIpInfo(),
+    val publicIp: PublicIpUiState = PublicIpUiState(),
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
     val preferences: UserPreferences = UserPreferences(),
     val tunnelState: VpnTunnelState = VpnTunnelState(),
@@ -173,6 +185,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     private val vpnRepository = VpnRepository(apiService, preferencesRepository)
     private val githubUpdateRepository = GitHubUpdateRepository()
     private val licenseRepository = LicenseRepository(application)
+    private val publicIpRepository = PublicIpRepository()
 
     private val feedSlice = MutableStateFlow(FeedUiSlice())
     private val appUpdateSlice = MutableStateFlow(AppUpdateUiState())
@@ -180,6 +193,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         LicenseUiState(installationId = licenseRepository.getInstallationId())
     )
     private val mobileIpState = MutableStateFlow(NetworkIpMonitor.resolveCurrentMobileIp(application))
+    private val publicIpSlice = MutableStateFlow(PublicIpUiState())
     private val selectedServerOverride = MutableStateFlow<String?>(null)
     private val isDisconnectingState = MutableStateFlow(false)
 
@@ -187,6 +201,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     private var lastAppUpdateCheckEpochMs: Long = 0L
     private var lastLicenseVerifyEpochMs: Long = 0L
     private var pendingConnectJob: Job? = null
+    private var publicIpJob: Job? = null
     private var apkDownloadJob: Job? = null
     private var activeDownloadCall: Call? = null
 
@@ -202,7 +217,10 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         core to update
     }.combine(licenseSlice) { (core, update), lic ->
         Triple(core, update, lic)
-    }.combine(isDisconnectingState) { (core, update, lic), disconnecting ->
+    }.combine(publicIpSlice) { (core, update, lic), pubIp ->
+        Pair(Triple(core, update, lic), pubIp)
+    }.combine(isDisconnectingState) { (bundle, pubIp), disconnecting ->
+        val (core, update, lic) = bundle
         val feed = core.feed
         val prefs = core.prefs
         val tunnel = core.tunnel
@@ -228,6 +246,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
             latencyMap = feed.latencyMap,
             isBenchmarking = feed.isBenchmarking,
             mobileIpInfo = core.mobileIp,
+            publicIp = pubIp,
             appUpdate = update,
             preferences = prefs,
             tunnelState = tunnel,
@@ -238,15 +257,28 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = VpnUiState(
             license = licenseSlice.value,
-            mobileIpInfo = mobileIpState.value
+            mobileIpInfo = mobileIpState.value,
+            publicIp = publicIpSlice.value
         )
     )
 
     init {
         viewModelScope.launch {
+            var lastStatus: ConnectionStatus? = null
+            var lastServerId: String? = null
             VpnStateHolder.state.collect { tunnel ->
                 if (tunnel.status == ConnectionStatus.DISCONNECTED || tunnel.status == ConnectionStatus.ERROR) {
                     isDisconnectingState.value = false
+                }
+                val becameConnected = tunnel.status == ConnectionStatus.CONNECTED &&
+                    (lastStatus != ConnectionStatus.CONNECTED || lastServerId != tunnel.activeServer?.id)
+                val becameDisconnected = (tunnel.status == ConnectionStatus.DISCONNECTED || tunnel.status == ConnectionStatus.ERROR) &&
+                    lastStatus == ConnectionStatus.CONNECTED
+                lastStatus = tunnel.status
+                lastServerId = tunnel.activeServer?.id
+
+                if (becameConnected || becameDisconnected) {
+                    refreshPublicIp(userInitiated = false)
                 }
             }
         }
@@ -257,6 +289,18 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                 mobileIpState.value = info
                 if (prev.networkType != info.networkType || prev.isConnected != info.isConnected) {
                     PayloadHandshakeHelper.clearHostCache()
+                    if (info.isConnected) {
+                        refreshPublicIp(userInitiated = false)
+                    } else {
+                        publicIpJob?.cancel()
+                        publicIpSlice.value = PublicIpUiState(
+                            ipAddress = null,
+                            countryCode = null,
+                            viaVpnTunnel = false,
+                            isLoading = false,
+                            errorMessage = "No network connection"
+                        )
+                    }
                 }
                 if (!prev.isConnected && info.isConnected && licenseSlice.value.isActivated) {
                     if (feedSlice.value.servers.isEmpty() || feedSlice.value.error != null) {
@@ -265,6 +309,11 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                     verifyLicenseIfDue()
                 }
             }
+        }
+
+        // Initial public IP lookup on launch
+        if (mobileIpState.value.isConnected) {
+            refreshPublicIp(userInitiated = false)
         }
 
         // Initial license check against Keystore + Backend
@@ -703,6 +752,69 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         val updated = NetworkIpMonitor.resolveCurrentMobileIp(getApplication())
         mobileIpState.value = updated
         return updated
+    }
+
+    fun refreshPublicIp(userInitiated: Boolean = true) {
+        val netInfo = refreshMobileIp()
+        if (!netInfo.isConnected) {
+            publicIpJob?.cancel()
+            publicIpSlice.value = PublicIpUiState(
+                ipAddress = null,
+                countryCode = null,
+                viaVpnTunnel = false,
+                isLoading = false,
+                errorMessage = "No network connection"
+            )
+            if (userInitiated) emitNotice("Connect to Wi-Fi or Cellular to refresh IP.")
+            return
+        }
+
+        val tunnel = VpnStateHolder.state.value
+        val isVpnConnected = tunnel.status == ConnectionStatus.CONNECTED && tunnel.activeServer != null
+        val targetServer = if (isVpnConnected) tunnel.activeServer else null
+
+        publicIpJob?.cancel()
+        publicIpJob = viewModelScope.launch {
+            publicIpSlice.update { current ->
+                // Clear stale IP if switching between direct ISP and VPN exit route
+                val routeChanged = current.viaVpnTunnel != isVpnConnected
+                current.copy(
+                    ipAddress = if (routeChanged) null else current.ipAddress,
+                    countryCode = if (routeChanged) null else current.countryCode,
+                    viaVpnTunnel = isVpnConnected,
+                    isLoading = true,
+                    errorMessage = null
+                )
+            }
+
+            when (val res = publicIpRepository.fetchPublicIp(isVpnConnected, targetServer)) {
+                is PublicIpLookupResult.Success -> {
+                    publicIpSlice.value = PublicIpUiState(
+                        ipAddress = res.ipAddress,
+                        countryCode = res.countryCode,
+                        viaVpnTunnel = res.viaVpnTunnel,
+                        isLoading = false,
+                        errorMessage = null,
+                        lastUpdatedEpochMs = System.currentTimeMillis()
+                    )
+                    if (userInitiated) {
+                        val kind = if (res.viaVpnTunnel) "VPN exit IP" else "Public IP"
+                        emitNotice("$kind updated: ${res.ipAddress}")
+                    }
+                }
+
+                is PublicIpLookupResult.Failure -> {
+                    publicIpSlice.update { current ->
+                        current.copy(
+                            viaVpnTunnel = res.viaVpnTunnel,
+                            isLoading = false,
+                            errorMessage = res.message
+                        )
+                    }
+                    if (userInitiated) emitNotice(res.message)
+                }
+            }
+        }
     }
 
     fun checkForConfigUpdateIfDue() {
