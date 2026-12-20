@@ -328,7 +328,7 @@ fun SettingsScreen(
                 HorizontalDivider(color = ext.dividerHairline, modifier = Modifier.padding(horizontal = 16.dp))
                 SettingsNavRow(
                     icon = Icons.Rounded.Info,
-                    title = "About Veyra VPN",
+                    title = "About Godki 5.0 VPN",
                     subtitle = "Version, engine attribution & open-source licenses",
                     onClick = onOpenAbout
                 )

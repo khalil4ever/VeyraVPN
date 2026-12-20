@@ -589,7 +589,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                         errorMessage = null
                     )
                 }
-                if (userInitiated) emitNotice("Veyra VPN v${result.currentVersionName} is up to date.")
+                if (userInitiated) emitNotice("Godki 5.0 VPN v${result.currentVersionName} is up to date.")
             }
 
             is GitHubUpdateCheckResult.Error -> {
@@ -625,7 +625,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         apkDownloadJob?.cancel()
 
         val updatesDir = File(getApplication<Application>().cacheDir, "updates").apply { mkdirs() }
-        val targetName = "VeyraVPN-v${update.versionName}-b${update.versionCode}.apk"
+        val targetName = "Godki50VPN-v${update.versionName}-b${update.versionCode}.apk"
         updatesDir.listFiles()?.forEach { f ->
             if (f.name.endsWith(".part") || f.name != targetName) runCatching { f.delete() }
         }
@@ -983,7 +983,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startVpnConnection(serverId: String? = null) {
         if (!licenseSlice.value.isActivated) {
-            VpnStateHolder.setError(null, "Activate your Veyra VPN license key before connecting.")
+            VpnStateHolder.setError(null, "Activate your Godki 5.0 VPN license key before connecting.")
             return
         }
         val servers = feedSlice.value.servers
@@ -1017,7 +1017,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
             dnsIp = currentPrefs.dnsProvider.primaryIp,
             strictAllTraffic = currentPrefs.strictAllTrafficRoute
         )
-        VpnStateHolder.appendDiagnostic("Initiating Veyra tunnel on ${netInfo.networkType}…")
+        VpnStateHolder.appendDiagnostic("Initiating Godki 5.0 tunnel on ${netInfo.networkType}…")
 
         pendingConnectJob?.cancel()
         pendingConnectJob = viewModelScope.launch {

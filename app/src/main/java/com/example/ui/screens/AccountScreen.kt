@@ -96,7 +96,7 @@ fun AccountScreen(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Veyra Licensed Device",
+                        text = "Godki 5.0 Licensed Device",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -164,7 +164,7 @@ fun AccountScreen(
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Your license key is cryptographically bound to this single installation. If you change phones or reinstall Veyra VPN, contact your administrator with your License ID to request a device reset.",
+                text = "Your license key is cryptographically bound to this single installation. If you change phones or reinstall Godki 5.0 VPN, contact your administrator with your License ID to request a device reset.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

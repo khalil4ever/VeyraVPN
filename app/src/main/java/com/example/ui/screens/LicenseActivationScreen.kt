@@ -104,7 +104,7 @@ fun LicenseActivationScreen(
         ) {
             Image(
                 painter = painterResource(id = R.drawable.ic_veyra_emblem),
-                contentDescription = "Veyra VPN Logo",
+                contentDescription = "Godki 5.0 VPN Logo",
                 modifier = Modifier
                     .size(88.dp)
                     .clip(RoundedCornerShape(22.dp))
@@ -113,7 +113,7 @@ fun LicenseActivationScreen(
             Spacer(Modifier.height(20.dp))
 
             Text(
-                text = "Veyra VPN",
+                text = "Godki 5.0 VPN",
                 style = MaterialTheme.typography.displaySmall,
                 color = MaterialTheme.colorScheme.onBackground
             )
@@ -163,7 +163,7 @@ fun LicenseActivationScreen(
                     singleLine = true,
                     placeholder = {
                         Text(
-                            text = "VEYRA-XXXX-XXXX-XXXX",
+                            text = "XXXX-XXXX-XXXX-XXXX",
                             style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
                             color = ext.textMuted
                         )

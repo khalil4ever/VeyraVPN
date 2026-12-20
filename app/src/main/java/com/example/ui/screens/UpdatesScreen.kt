@@ -98,7 +98,7 @@ fun UpdatesScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Veyra VPN v${updateState.currentVersionName}",
+                            text = "Godki 5.0 VPN v${updateState.currentVersionName}",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -320,7 +320,7 @@ fun UpdatesScreen(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "Every release downloaded from GitHub is verified against its published SHA-256 digest and checked against Veyra VPN's Android signing certificate before invoking Android's system package installer.",
+                        text = "Every release downloaded from GitHub is verified against its published SHA-256 digest and checked against Godki 5.0 VPN's Android signing certificate before invoking Android's system package installer.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

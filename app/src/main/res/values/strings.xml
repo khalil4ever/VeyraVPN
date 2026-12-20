@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Veyra VPN</string>
-    <string name="vpn_connected_title">Veyra VPN Connected</string>
-    <string name="vpn_connecting_title">Connecting Veyra VPN…</string>
+    <string name="app_name">Godki 5.0 VPN</string>
+    <string name="vpn_connected_title">Godki 5.0 VPN Connected</string>
+    <string name="vpn_connecting_title">Connecting Godki 5.0 VPN…</string>
     <string name="vpn_disconnect_action">Disconnect</string>
-    <string name="vpn_notification_channel_desc">Shows active Veyra VPN tunnel status and quick session controls</string>
-    <string name="vpn_notification_channel_name">Veyra Tunnel Status</string>
+    <string name="vpn_notification_channel_desc">Shows active Godki 5.0 VPN tunnel status and quick session controls</string>
+    <string name="vpn_notification_channel_name">Godki 5.0 Tunnel Status</string>
     <string name="vpn_reconnect_action">Reconnect</string>
-    <string name="vpn_reconnecting_title">Reconnecting Veyra VPN…</string>
+    <string name="vpn_reconnecting_title">Reconnecting Godki 5.0 VPN…</string>
 </resources>

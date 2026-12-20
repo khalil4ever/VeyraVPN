@@ -177,14 +177,14 @@ fun DashboardScreen(
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_veyra_emblem),
-                        contentDescription = "Veyra VPN",
+                        contentDescription = "Godki 5.0 VPN",
                         modifier = Modifier
                             .size(32.dp)
                             .clip(RoundedCornerShape(9.dp))
                     )
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Veyra VPN",
+                        text = "Godki 5.0 VPN",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.weight(1f)

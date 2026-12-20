@@ -760,7 +760,7 @@ class AegisVpnService : VpnService() {
     ): ParcelFileDescriptor? {
         return try {
             val builder = Builder()
-                .setSession(server.profileName.ifBlank { "Veyra VPN" })
+                .setSession(server.profileName.ifBlank { "Godki 5.0 VPN" })
                 .setMtu(1500)
                 .addAddress("10.8.0.2", 32)
                 .addDnsServer(dns.primaryIp)
@@ -1286,7 +1286,7 @@ class AegisVpnService : VpnService() {
         val local = licenseRepository.getLocalSession()
         if (local == null || !local.isActivatedLocally) {
             return VpnAccessEvaluation.Denied(
-                reason = "Veyra VPN license activation is required before connecting.",
+                reason = "Godki 5.0 VPN license activation is required before connecting.",
                 subscription = null,
                 isNetworkError = false
             )
@@ -1326,10 +1326,10 @@ class AegisVpnService : VpnService() {
             isAccessActive = true,
             isEnteredKeyInvalid = false,
             tier = "veyra_pro",
-            tierLabel = "Veyra Licensed",
+            tierLabel = "Godki 5.0 Licensed",
             statusCode = "active",
             statusLabel = "Active",
-            subscriberName = session.customerRef?.ifBlank { "Veyra Licensee" } ?: "Veyra Licensee",
+            subscriberName = session.customerRef?.ifBlank { "Godki 5.0 Licensee" } ?: "Godki 5.0 Licensee",
             email = "",
             accessKey = session.keyHint.orEmpty(),
             billingCycle = "licensed",
@@ -1354,7 +1354,7 @@ class AegisVpnService : VpnService() {
             remainingBytes = 0L,
             allowedProtocols = listOf("VMess", "VLESS", "Trojan", "SSH-WS"),
             matchedBy = SubscriptionMatchSource.ACCESS_KEY,
-            statusMessage = "One-device Veyra VPN license verified.",
+            statusMessage = "One-device Godki 5.0 VPN license verified.",
             feedUpdatedAt = session.lastAuthAt.orEmpty()
         )
     }

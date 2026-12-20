@@ -93,7 +93,7 @@ class LicenseRepository(
         if (cleanedKey.length < 10) {
             return@withContext LicenseOutcome.Rejected(
                 code = "INVALID_FORMAT",
-                message = "Enter a complete Veyra license key (e.g., VEYRA-XXXX-XXXX-XXXX).",
+                message = "Enter a complete Godki 5.0 VPN license key.",
                 shouldClearLocalSession = false
             )
         }
@@ -151,7 +151,7 @@ class LicenseRepository(
             }
         } catch (e: IOException) {
             LicenseOutcome.NetworkError(
-                message = "Unable to reach the Veyra licensing server. Check your internet connection and try again."
+                message = "Unable to reach the Godki 5.0 licensing server. Check your internet connection and try again."
             )
         } catch (e: Exception) {
             LicenseOutcome.NetworkError(
@@ -165,7 +165,7 @@ class LicenseRepository(
         if (current == null || !current.isActivatedLocally || current.token.isNullOrBlank()) {
             return@withContext LicenseOutcome.Rejected(
                 code = "NOT_ACTIVATED",
-                message = "Activate your Veyra VPN license key to continue.",
+                message = "Activate your Godki 5.0 VPN license key to continue.",
                 shouldClearLocalSession = false
             )
         }

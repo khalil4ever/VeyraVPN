@@ -111,7 +111,7 @@ fun VeyraIpNetworkCard(
 
     val networkSubtitle = when {
         !mobileIpInfo.isConnected -> "Connect to Wi-Fi or Cellular data"
-        isVpnOnline && publicIpState.viaVpnTunnel -> "Encrypted via Veyra VPN Exit"
+        isVpnOnline && publicIpState.viaVpnTunnel -> "Encrypted via Godki 5.0 VPN Exit"
         isVpnOnline -> "VPN active • Verifying exit IP"
         else -> "Direct ISP Connection"
     }

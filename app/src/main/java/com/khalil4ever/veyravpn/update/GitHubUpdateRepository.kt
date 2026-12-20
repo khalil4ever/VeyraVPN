@@ -139,7 +139,7 @@ class GitHubUpdateRepository(
                 ?: release.tagName.removePrefix("v").substringBefore("+").ifBlank { release.name }
 
             if (remoteVersionCode <= currentVersionCode) {
-                onProgress(1f, "Veyra VPN v$currentVersionName is up to date")
+                onProgress(1f, "Godki 5.0 VPN v$currentVersionName is up to date")
                 return@withContext GitHubUpdateCheckResult.UpToDate(
                     currentVersionCode = currentVersionCode,
                     currentVersionName = currentVersionName,
@@ -185,7 +185,7 @@ class GitHubUpdateRepository(
                     tagName = release.tagName,
                     versionCode = remoteVersionCode,
                     versionName = remoteVersionName,
-                    releaseTitle = release.name.ifBlank { "Veyra VPN v$remoteVersionName" },
+                    releaseTitle = release.name.ifBlank { "Godki 5.0 VPN v$remoteVersionName" },
                     releaseNotes = notes,
                     publishedAt = release.publishedAt,
                     releasePageUrl = release.htmlUrl,
@@ -471,7 +471,7 @@ class GitHubUpdateRepository(
 
             if (archiveInfo.packageName != context.packageName) {
                 return SignatureVerificationResult.Mismatch(
-                    "APK package ID (${archiveInfo.packageName}) does not match Veyra VPN (${context.packageName})."
+                    "APK package ID (${archiveInfo.packageName}) does not match Godki 5.0 VPN (${context.packageName})."
                 )
             }
 
@@ -489,7 +489,7 @@ class GitHubUpdateRepository(
                 SignatureVerificationResult.Matched(overlap.first())
             } else {
                 SignatureVerificationResult.Mismatch(
-                    "APK signing certificate does NOT match the installed Veyra VPN release key. Installation blocked."
+                    "APK signing certificate does NOT match the installed Godki 5.0 VPN release key. Installation blocked."
                 )
             }
         }
@@ -521,7 +521,7 @@ class GitHubUpdateRepository(
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 context.startActivity(permIntent)
                 throw IllegalStateException(
-                    "Allow 'Install unknown apps' for Veyra VPN in Android Settings, then tap Install Update again."
+                    "Allow 'Install unknown apps' for Godki 5.0 VPN in Android Settings, then tap Install Update again."
                 )
             }
 

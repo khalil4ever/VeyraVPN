@@ -51,7 +51,7 @@ fun AboutScreen(onBack: () -> Unit) {
             .background(MaterialTheme.colorScheme.background)
     ) {
         VeyraSubScreenHeader(
-            title = "About Veyra VPN",
+            title = "About Godki 5.0 VPN",
             subtitle = "v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})",
             onBack = onBack
         )
@@ -70,14 +70,14 @@ fun AboutScreen(onBack: () -> Unit) {
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_veyra_emblem),
-                        contentDescription = "Veyra VPN Emblem",
+                        contentDescription = "Godki 5.0 VPN Emblem",
                         modifier = Modifier
                             .size(58.dp)
                             .clip(RoundedCornerShape(14.dp))
                     )
                     Column {
                         Text(
-                            text = "Veyra VPN",
+                            text = "Godki 5.0 VPN",
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )

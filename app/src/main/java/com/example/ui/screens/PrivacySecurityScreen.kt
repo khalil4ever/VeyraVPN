@@ -51,7 +51,7 @@ fun PrivacySecurityScreen(onBack: () -> Unit) {
             SecurityHighlightCard(
                 icon = Icons.Rounded.Fingerprint,
                 title = "Privacy-First One-Device Licensing",
-                body = "Veyra VPN generates a cryptographically random installation identifier stored inside an Android Keystore AES-256-GCM vault. We never collect IMEI numbers, phone numbers, SIM identifiers, or contact data."
+                body = "Godki 5.0 VPN generates a cryptographically random installation identifier stored inside an Android Keystore AES-256-GCM vault. We never collect IMEI numbers, phone numbers, SIM identifiers, or contact data."
             )
             SecurityHighlightCard(
                 icon = Icons.Rounded.Https,
@@ -61,7 +61,7 @@ fun PrivacySecurityScreen(onBack: () -> Unit) {
             SecurityHighlightCard(
                 icon = Icons.Rounded.Verified,
                 title = "Signed & Checksummed App Updates",
-                body = "Updates fetched from GitHub Releases are verified against their SHA-256 checksum AND matched against Veyra VPN's installed APK signing certificate before Android's package installer is opened."
+                body = "Updates fetched from GitHub Releases are verified against their SHA-256 checksum AND matched against Godki 5.0 VPN's installed APK signing certificate before Android's package installer is opened."
             )
             SecurityHighlightCard(
                 icon = Icons.Rounded.Shield,
