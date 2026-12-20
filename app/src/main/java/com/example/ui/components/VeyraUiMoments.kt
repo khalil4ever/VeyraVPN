@@ -25,9 +25,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,12 +36,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.InstallMobile
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -72,17 +72,16 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.ui.AppUpdateDownloadStatus
 import com.example.ui.theme.LocalVeyraColors
 import com.example.ui.theme.VeyraMotion
 import com.example.ui.theme.VeyraRadius
-import com.example.ui.theme.VeyraSpacing
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 /**
- * Port of guanmo-ai/ui-moments "Code Shake" micro-interaction.
- * Performs a damped horizontal spring shake whenever [triggerKey] changes to a non-zero value.
+ * Damped horizontal spring shake on validation error.
  */
 fun Modifier.veyraErrorShake(triggerKey: Int): Modifier = composed {
     val offsetX = remember { Animatable(0f) }
@@ -101,8 +100,8 @@ fun Modifier.veyraErrorShake(triggerKey: Int): Modifier = composed {
 }
 
 /**
- * Port of guanmo-ai/ui-moments "Copy Button" (copy-morph) micro-interaction.
- * Morphs the clipboard icon into a stroke-drawn checkmark and swaps the label vertically.
+ * Morphing Copy button: clipboard icon morphs into a stroke-drawn checkmark
+ * while label slides vertically from idle -> copied.
  */
 @Composable
 fun VeyraCopyMorphButton(
@@ -150,18 +149,18 @@ fun VeyraCopyMorphButton(
 
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(VeyraRadius.sm))
+            .clip(RoundedCornerShape(VeyraRadius.pill))
             .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onCopy()
                 copied = true
             },
-        shape = RoundedCornerShape(VeyraRadius.sm),
+        shape = RoundedCornerShape(VeyraRadius.pill),
         color = bgColor,
         border = BorderStroke(1.dp, borderColor)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)
         ) {
@@ -206,8 +205,7 @@ fun VeyraCopyMorphButton(
 }
 
 /**
- * Port of guanmo-ai/ui-moments "Download Ring" micro-interaction for the GitHub Releases updater.
- * Morphs seamlessly between a full pill button -> circular live progress ring -> verified emerald install CTA.
+ * Width-morphing Download Ring CTA button for GitHub Releases updates.
  */
 @Composable
 fun VeyraDownloadRingButton(
@@ -222,20 +220,11 @@ fun VeyraDownloadRingButton(
     val isDownloading = status == AppUpdateDownloadStatus.DOWNLOADING
     val isReady = status == AppUpdateDownloadStatus.VERIFIED_READY
 
-    val containerColor by animateColorAsState(
-        targetValue = when {
-            isReady -> ext.accentConnected
-            isDownloading -> ext.surfaceElevated
-            else -> ext.accentCobalt
-        },
-        animationSpec = tween(320),
-        label = "dlContainerColor"
-    )
     val borderColor by animateColorAsState(
         targetValue = when {
             isReady -> ext.accentConnected
-            isDownloading -> ext.accentCobalt.copy(alpha = 0.45f)
-            else -> Color.Transparent
+            isDownloading -> ext.accentCobalt.copy(alpha = 0.50f)
+            else -> Color.White.copy(alpha = 0.20f)
         },
         animationSpec = tween(320),
         label = "dlBorderColor"
@@ -276,27 +265,31 @@ fun VeyraDownloadRingButton(
             animationSpec = VeyraMotion.tactileSpring(),
             label = "dlMorphHeight"
         )
-        val cornerRadius by animateDpAsState(
-            targetValue = if (isDownloading) 29.dp else 14.dp,
-            animationSpec = VeyraMotion.tactileSpring(),
-            label = "dlMorphCorner"
-        )
+        val shape = RoundedCornerShape(VeyraRadius.pill)
+
+        val bgBrush = when {
+            isReady -> Brush.horizontalGradient(listOf(ext.accentConnected, Color(0xFF159E76)))
+            isDownloading -> Brush.horizontalGradient(listOf(ext.surfaceElevated, ext.surfaceElevated))
+            else -> Brush.horizontalGradient(listOf(ext.gradientAccentStart, ext.gradientAccentEnd))
+        }
 
         Surface(
             modifier = Modifier
                 .width(targetWidth)
                 .height(targetHeight)
-                .clip(RoundedCornerShape(cornerRadius))
+                .clip(shape)
                 .clickable(enabled = !isDownloading) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     if (isReady) onInstallVerified() else onStartDownload()
                 },
-            shape = RoundedCornerShape(cornerRadius),
-            color = containerColor,
-            border = if (borderColor != Color.Transparent) BorderStroke(1.2.dp, borderColor) else null
+            shape = shape,
+            color = Color.Transparent,
+            border = BorderStroke(1.dp, borderColor)
         ) {
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bgBrush),
                 contentAlignment = Alignment.Center
             ) {
                 when {
@@ -395,16 +388,16 @@ fun VeyraDownloadRingButton(
     }
 }
 
-/**
- * Figma-crafted floating glass navigation dock with a spring-gliding active pill indicator
- * inspired by ui-moments "leaf-tabs" fluid indicator motion.
- */
 data class VeyraNavItem(
     val route: String,
     val label: String,
     val icon: ImageVector
 )
 
+/**
+ * Minimalist architectural bottom navigation bar inspired by Reference Images 1 & 3:
+ * pure obsidian dock, hairline top divider, crisp periwinkle-violet active icon & subtle glow.
+ */
 @Composable
 fun VeyraFloatingNavBar(
     items: List<VeyraNavItem>,
@@ -416,114 +409,84 @@ fun VeyraFloatingNavBar(
     val haptic = LocalHapticFeedback.current
     val selectedIndex = items.indexOfFirst { it.route == currentRoute }.coerceAtLeast(0)
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
             .navigationBarsPadding()
-            .padding(horizontal = VeyraSpacing.md, vertical = 10.dp)
     ) {
-        Surface(
+        HorizontalDivider(color = ext.dividerHairline, thickness = 0.8.dp)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp),
-            shape = RoundedCornerShape(VeyraRadius.xl),
-            color = ext.surfaceGlass,
-            border = BorderStroke(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        if (ext.isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.9f),
-                        ext.borderSubtle
-                    )
-                )
-            ),
-            shadowElevation = if (ext.isDark) 10.dp else 6.dp
+                .height(64.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
-            ) {
-                val slotWidth = maxWidth / items.size
-                val indicatorOffset by animateDpAsState(
-                    targetValue = slotWidth * selectedIndex,
-                    animationSpec = VeyraMotion.tactileSpring(),
-                    label = "navPillSlide"
+            items.forEachIndexed { idx, item ->
+                val selected = idx == selectedIndex
+                val tint by animateColorAsState(
+                    targetValue = if (selected) ext.accentCobalt else ext.textMuted,
+                    animationSpec = tween(220),
+                    label = "navItemTint"
+                )
+                val iconScale by animateFloatAsState(
+                    targetValue = if (selected) 1.08f else 0.96f,
+                    animationSpec = VeyraMotion.snappySpring(),
+                    label = "navItemScale"
                 )
 
-                // Spring-gliding active capsule
                 Box(
                     modifier = Modifier
-                        .offset(x = indicatorOffset)
-                        .width(slotWidth)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(VeyraRadius.lg))
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    ext.accentCobalt.copy(alpha = if (ext.isDark) 0.24f else 0.14f),
-                                    ext.accentCobalt.copy(alpha = if (ext.isDark) 0.12f else 0.08f)
-                                )
-                            )
-                        )
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalAlignment = Alignment.CenterVertically
+                        .weight(1f)
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (!selected) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelect(item.route)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    items.forEachIndexed { idx, item ->
-                        val selected = idx == selectedIndex
-                        val tint by animateColorAsState(
-                            targetValue = if (selected) ext.accentCobalt else ext.textMuted,
-                            animationSpec = tween(220),
-                            label = "navTint"
-                        )
-                        val iconScale by animateFloatAsState(
-                            targetValue = if (selected) 1.08f else 0.96f,
-                            animationSpec = VeyraMotion.snappySpring(),
-                            label = "navIconScale"
-                        )
-                        val interaction = remember { MutableInteractionSource() }
-
+                    if (selected) {
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(VeyraRadius.lg))
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = null
-                                ) {
-                                    if (!selected) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelect(item.route)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = item.label,
-                                    tint = tint,
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .scale(iconScale)
-                                )
-                                if (selected) {
-                                    Text(
-                                        text = item.label,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = tint,
-                                        maxLines = 1
+                                .align(Alignment.TopCenter)
+                                .width(26.dp)
+                                .height(2.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(ext.gradientAccentStart, ext.gradientAccentEnd)
                                     )
-                                }
-                            }
-                        }
+                                )
+                        )
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = item.label,
+                            tint = tint,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .scale(iconScale)
+                        )
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                letterSpacing = 0.1.sp
+                            ),
+                            color = tint,
+                            maxLines = 1
+                        )
                     }
                 }
             }

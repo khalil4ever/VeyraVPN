@@ -47,8 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -66,13 +64,8 @@ import com.example.vpn.ConnectionStatus
 import com.example.vpn.MobileIpInfo
 
 /**
- * Polished IP Address & Network Status Card for the Veyra VPN main dashboard.
- *
- * Displays:
- * - Network connection status & transport type (Wi-Fi / Cellular / Ethernet / Offline)
- * - VPN status badge (ONLINE / OFFLINE)
- * - Prominent public IP address (switches to real VPN Exit IP when connected)
- * - Functional Copy (ui-moments Copy Morph) and Refresh controls
+ * IP Address & Network Status Card styled in Veyra VPN's Jet Obsidian + Periwinkle-Violet
+ * & Emerald grouped card language.
  */
 @Composable
 fun VeyraIpNetworkCard(
@@ -118,7 +111,7 @@ fun VeyraIpNetworkCard(
 
     val networkSubtitle = when {
         !mobileIpInfo.isConnected -> "Connect to Wi-Fi or Cellular data"
-        isVpnOnline && publicIpState.viaVpnTunnel -> "Protected via Veyra VPN Tunnel"
+        isVpnOnline && publicIpState.viaVpnTunnel -> "Encrypted via Veyra VPN Exit"
         isVpnOnline -> "VPN active • Verifying exit IP"
         else -> "Direct ISP Connection"
     }
@@ -154,23 +147,22 @@ fun VeyraIpNetworkCard(
 
     VeyraSurfaceCard(
         modifier = modifier,
-        borderColor = if (isVpnOnline) ext.accentConnected.copy(alpha = 0.38f) else null
+        borderColor = if (isVpnOnline) ext.accentConnected.copy(alpha = 0.34f) else null
     ) {
-        // Header Row: Network Transport & Status + ONLINE / OFFLINE Pill
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(VeyraRadius.sm))
+                    .size(38.dp)
+                    .clip(CircleShape)
                     .background(
-                        if (mobileIpInfo.isConnected) {
-                            (if (isVpnOnline) ext.accentConnected else ext.accentCobalt).copy(alpha = 0.14f)
-                        } else {
-                            ext.accentError.copy(alpha = 0.14f)
-                        }
+                        (when {
+                            !mobileIpInfo.isConnected -> ext.accentError
+                            isVpnOnline -> ext.accentConnected
+                            else -> ext.accentCobalt
+                        }).copy(alpha = 0.14f)
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -182,7 +174,7 @@ fun VeyraIpNetworkCard(
                         isVpnOnline -> ext.accentConnected
                         else -> ext.accentCobalt
                     },
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
 
@@ -207,20 +199,19 @@ fun VeyraIpNetworkCard(
 
             Spacer(Modifier.width(VeyraSpacing.xs))
 
-            // Prominent VPN Status Indicator (ONLINE / OFFLINE)
             Surface(
                 shape = RoundedCornerShape(VeyraRadius.pill),
-                color = vpnBadgeColor.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, vpnBadgeColor.copy(alpha = 0.42f))
+                color = vpnBadgeColor.copy(alpha = 0.15f),
+                border = BorderStroke(1.dp, vpnBadgeColor.copy(alpha = 0.40f))
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(6.dp)
                             .alpha(if (isVpnOnline) onlinePulse else 1f)
                             .clip(CircleShape)
                             .background(vpnBadgeColor)
@@ -238,82 +229,45 @@ fun VeyraIpNetworkCard(
         }
 
         Spacer(Modifier.height(14.dp))
+        HorizontalDivider(color = ext.dividerHairline)
+        Spacer(Modifier.height(12.dp))
 
-        // Prominent Public / VPN Exit IP Inset Panel
-        Surface(
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(VeyraRadius.md),
-            color = ext.surfaceElevated,
-            border = BorderStroke(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        if (isVpnOnline) ext.accentConnected.copy(alpha = 0.30f) else ext.borderSubtle,
-                        ext.borderSubtle.copy(alpha = 0.65f)
-                    )
-                )
-            )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isVpnOnline && publicIpState.viaVpnTunnel) {
-                                Icons.Rounded.Shield
-                            } else {
-                                Icons.Rounded.Public
-                            },
-                            contentDescription = null,
-                            tint = if (isVpnOnline && publicIpState.viaVpnTunnel) ext.accentConnected else ext.textMuted,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (isVpnOnline && publicIpState.viaVpnTunnel) {
-                                "VPN EXIT IP"
-                            } else {
-                                "CURRENT PUBLIC IP"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isVpnOnline && publicIpState.viaVpnTunnel) {
-                                ext.accentConnected
-                            } else {
-                                ext.textMuted
-                            }
-                        )
-                    }
-
-                    if (!publicIpState.countryCode.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
-                            border = BorderStroke(1.dp, ext.borderSubtle)
-                        ) {
-                            Text(
-                                text = publicIpState.countryCode,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = if (isVpnOnline && publicIpState.viaVpnTunnel) {
+                            Icons.Rounded.Shield
+                        } else {
+                            Icons.Rounded.Public
+                        },
+                        contentDescription = null,
+                        tint = if (isVpnOnline && publicIpState.viaVpnTunnel) ext.accentConnected else ext.textMuted,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (isVpnOnline && publicIpState.viaVpnTunnel) {
+                            "VPN EXIT IP"
+                        } else {
+                            "PUBLIC IP ADDRESS"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isVpnOnline && publicIpState.viaVpnTunnel) ext.accentConnected else ext.textMuted
+                    )
                 }
 
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
 
                 AnimatedContent(
                     targetState = displayIpText,
-                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) },
                     label = "ipAddressSwap"
                 ) { ipText ->
                     Text(
@@ -323,18 +277,14 @@ fun VeyraIpNetworkCard(
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.2.sp
                         ),
-                        color = if (resolvedIp != null) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            ext.textMuted
-                        },
+                        color = if (resolvedIp != null) MaterialTheme.colorScheme.onSurface else ext.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 if (!publicIpState.errorMessage.isNullOrBlank() && resolvedIp == null && mobileIpInfo.isConnected) {
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = publicIpState.errorMessage,
                         style = MaterialTheme.typography.bodySmall,
@@ -344,13 +294,25 @@ fun VeyraIpNetworkCard(
                     )
                 }
             }
+
+            if (!publicIpState.countryCode.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(VeyraRadius.pill),
+                    color = ext.surfaceElevated,
+                    border = BorderStroke(1.dp, ext.borderSubtle)
+                ) {
+                    Text(
+                        text = publicIpState.countryCode,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
         }
 
-        Spacer(Modifier.height(12.dp))
-        HorizontalDivider(color = ext.borderSubtle.copy(alpha = 0.55f))
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(14.dp))
 
-        // Functional Action Controls Row: Copy + Refresh
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -369,12 +331,12 @@ fun VeyraIpNetworkCard(
             } else {
                 Surface(
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(VeyraRadius.sm),
+                    shape = RoundedCornerShape(VeyraRadius.pill),
                     color = ext.surfaceElevated.copy(alpha = 0.55f),
                     border = BorderStroke(1.dp, ext.borderSubtle.copy(alpha = 0.5f))
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -389,12 +351,12 @@ fun VeyraIpNetworkCard(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(VeyraRadius.sm))
+                    .clip(RoundedCornerShape(VeyraRadius.pill))
                     .clickable(enabled = !publicIpState.isLoading) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onRefreshIp()
                     },
-                shape = RoundedCornerShape(VeyraRadius.sm),
+                shape = RoundedCornerShape(VeyraRadius.pill),
                 color = ext.surfaceElevated,
                 border = BorderStroke(
                     1.dp,
@@ -402,7 +364,7 @@ fun VeyraIpNetworkCard(
                 )
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
@@ -416,7 +378,7 @@ fun VeyraIpNetworkCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (publicIpState.isLoading) "Refreshing…" else "Refresh IP",
+                        text = if (publicIpState.isLoading) "Refreshing…" else "Refresh",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = if (publicIpState.isLoading) ext.accentCobalt else MaterialTheme.colorScheme.onSurface
                     )

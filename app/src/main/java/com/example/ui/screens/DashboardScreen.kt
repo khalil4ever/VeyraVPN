@@ -1,13 +1,18 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +21,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,14 +33,12 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,24 +52,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.api.VpnServerDto
 import com.example.ui.VpnUiState
 import com.example.ui.components.VeyraConnectButton
+import com.example.ui.components.VeyraGradientButton
+import com.example.ui.components.VeyraHeroStageBackdrop
 import com.example.ui.components.VeyraIpNetworkCard
-import com.example.ui.components.VeyraLatencyBadge
-import com.example.ui.components.VeyraProtocolPill
 import com.example.ui.components.VeyraSurfaceCard
 import com.example.ui.components.formatDurationHms
 import com.example.ui.components.formatTrafficBytes
 import com.example.ui.components.shortProtocolName
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalVeyraColors
+import com.example.ui.theme.VeyraMotion
+import com.example.ui.theme.VeyraRadius
+import com.example.ui.theme.VeyraSpacing
 import com.example.vpn.ConnectionStatus
 import kotlinx.coroutines.delay
 
@@ -73,6 +87,7 @@ fun DashboardScreen(
     uiState: VpnUiState,
     onConnectToggle: () -> Unit,
     onReconnect: () -> Unit,
+    onQuickSelectServer: (VpnServerDto) -> Unit,
     onRefreshPublicIp: () -> Unit,
     onPublicIpCopied: (String) -> Unit,
     onOpenServers: () -> Unit,
@@ -100,214 +115,339 @@ fun DashboardScreen(
         ((nowMs - tunnel.connectedSinceEpochMs) / 1000L).coerceAtLeast(0L)
     } else 0L
 
-    val statusColor = when {
-        uiState.isDisconnecting -> MaterialTheme.colorScheme.onSurfaceVariant
-        tunnel.status == ConnectionStatus.CONNECTED -> ext.accentConnected
-        tunnel.status == ConnectionStatus.CONNECTING || tunnel.status == ConnectionStatus.RECONNECTING -> ext.accentConnecting
-        tunnel.status == ConnectionStatus.ERROR -> ext.accentError
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    val heroGlowColor by animateColorAsState(
+        targetValue = when {
+            uiState.isDisconnecting -> ext.textMuted
+            tunnel.status == ConnectionStatus.CONNECTED -> ext.accentConnected
+            tunnel.status == ConnectionStatus.CONNECTING || tunnel.status == ConnectionStatus.RECONNECTING -> ext.accentConnecting
+            tunnel.status == ConnectionStatus.ERROR -> ext.accentError
+            else -> ext.gradientAccentStart
+        },
+        animationSpec = tween(480),
+        label = "heroGlowColor"
+    )
+
+    val statusPillText = when {
+        uiState.isDisconnecting -> "Disconnecting"
+        tunnel.status == ConnectionStatus.CONNECTED -> "Protected"
+        tunnel.status == ConnectionStatus.CONNECTING -> "Connecting…"
+        tunnel.status == ConnectionStatus.RECONNECTING -> "Reconnecting…"
+        tunnel.status == ConnectionStatus.ERROR -> "Not Connected"
+        else -> "Unprotected"
     }
 
-    val statusHeadline = when {
-        uiState.isDisconnecting -> "Disconnecting…"
-        tunnel.status == ConnectionStatus.CONNECTED -> "Encrypted & Protected"
-        tunnel.status == ConnectionStatus.CONNECTING -> "Establishing Tunnel…"
-        tunnel.status == ConnectionStatus.RECONNECTING -> "Reconnecting Tunnel…"
-        tunnel.status == ConnectionStatus.ERROR -> "Connection Failed"
-        else -> "Not Protected"
+    val liveLatencyMs = if (tunnel.status == ConnectionStatus.CONNECTED && tunnel.lastLatencyMs != null) {
+        tunnel.lastLatencyMs
+    } else {
+        latencyProbe?.latencyMs
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(ext.heroGlowTop, MaterialTheme.colorScheme.background, MaterialTheme.colorScheme.background)
-                )
-            )
+            .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Brand & Quick Actions Top Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+        // =====================================================================
+        // HERO STAGE: Micro-grid + dotted world map + curved valley + squircle
+        // =====================================================================
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(438.dp)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_veyra_emblem),
-                contentDescription = "Veyra VPN",
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
+            VeyraHeroStageBackdrop(
+                glowColor = heroGlowColor,
+                backgroundColor = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize()
             )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Veyra VPN",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = if (uiState.license.verifiedOnline) "Licensed • 1 Device" else "Licensed • Offline Grace",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ext.accentConnected
-                )
-            }
 
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = ext.surfaceElevated,
-                border = BorderStroke(1.dp, ext.borderSubtle),
+            Column(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onOpenAccount)
+                    .fillMaxSize()
+                    .padding(horizontal = VeyraSpacing.lg),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Spacer(Modifier.height(14.dp))
+
+                // Top Brand Header + Gradient Licensed Pill + Settings Icon
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.VerifiedUser,
-                        contentDescription = "License",
-                        tint = ext.accentConnected,
-                        modifier = Modifier.size(15.dp)
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_veyra_emblem),
+                        contentDescription = "Veyra VPN",
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(9.dp))
                     )
+                    Spacer(Modifier.width(10.dp))
                     Text(
-                        text = uiState.license.session?.keyHint?.takeLast(4)?.let { "••$it" } ?: "PRO",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface
+                        text = "Veyra VPN",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f)
                     )
-                }
-            }
 
-            Spacer(Modifier.width(6.dp))
-
-            IconButton(onClick = onOpenSettings) {
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = "Settings",
-                    tint = MaterialTheme.colorScheme.onBackground
-                )
-            }
-        }
-
-        // GitHub Release Update Alert Banner (if newer versionCode detected)
-        AnimatedVisibility(visible = uiState.appUpdate.availableUpdate != null) {
-            val upd = uiState.appUpdate.availableUpdate
-            if (upd != null) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = ext.accentCobalt.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, ext.accentCobalt.copy(alpha = 0.4f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable(onClick = onOpenUpdates)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    // Signature periwinkle-violet gradient pill badge (opens Account/License)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(VeyraRadius.pill))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(ext.gradientAccentStart, ext.gradientAccentEnd)
+                                )
+                            )
+                            .border(
+                                width = 0.8.dp,
+                                color = Color.White.copy(alpha = 0.25f),
+                                shape = RoundedCornerShape(VeyraRadius.pill)
+                            )
+                            .clickable(onClick = onOpenAccount)
+                            .padding(horizontal = 13.dp, vertical = 7.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SystemUpdate,
-                            contentDescription = null,
-                            tint = ext.accentCobalt,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Update v${upd.versionName} Available",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onBackground
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = "License",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "Signed GitHub Release • Tap to review & install",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = if (uiState.license.verifiedOnline) "Licensed" else "Active",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
                             )
                         }
+                    }
+
+                    Spacer(Modifier.width(4.dp))
+
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.size(36.dp)
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = ext.accentCobalt
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
+
+                Spacer(Modifier.height(24.dp))
+
+                // Centered Status Pill Badge ("Protected" emerald pill when connected)
+                val pillFilled = tunnel.status == ConnectionStatus.CONNECTED
+                Surface(
+                    shape = RoundedCornerShape(VeyraRadius.pill),
+                    color = if (pillFilled) ext.accentConnected else ext.surfaceElevated.copy(alpha = 0.85f),
+                    border = if (pillFilled) null else BorderStroke(1.dp, heroGlowColor.copy(alpha = 0.42f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VerifiedUser,
+                            contentDescription = null,
+                            tint = if (pillFilled) Color(0xFF042219) else heroGlowColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = statusPillText,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (pillFilled) Color(0xFF042219) else MaterialTheme.colorScheme.onSurface
+                        )
+                        if (tunnel.status == ConnectionStatus.CONNECTED) {
+                            Text(
+                                text = "• ${formatDurationHms(durationSec)}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = Color(0xFF042219).copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(20.dp))
+
+                // Airy 3-Column Live Telemetry Strip (matching Reference Images 1-2)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HeroTelemetryStat(
+                        icon = Icons.Rounded.ArrowDownward,
+                        iconTint = ext.accentConnected,
+                        value = formatTrafficBytes(tunnel.rxBytes)
+                    )
+                    HeroTelemetryStat(
+                        icon = Icons.Rounded.ArrowUpward,
+                        iconTint = ext.accentError,
+                        value = formatTrafficBytes(tunnel.txBytes)
+                    )
+                    HeroTelemetryStat(
+                        icon = Icons.Rounded.SignalCellularAlt,
+                        iconTint = ext.accentCobalt,
+                        value = liveLatencyMs?.let { "$it ms" } ?: "—"
+                    )
+                }
+
+                // Handshake status subtitle while connecting / reconnecting
+                if (tunnel.status == ConnectionStatus.CONNECTING || tunnel.status == ConnectionStatus.RECONNECTING) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = tunnel.handshakeStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.accentConnecting,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                // Hero 3-Layer Gradient Power Squircle nestled cleanly over the valley crest
+                VeyraConnectButton(
+                    status = tunnel.status,
+                    isDisconnecting = uiState.isDisconnecting,
+                    enabled = !uiState.isFeedLoading || uiState.servers.isNotEmpty(),
+                    onClick = onConnectToggle
+                )
+
+                Spacer(Modifier.height(10.dp))
             }
         }
 
-        // Hero Status & Connect Button Area
+        // =====================================================================
+        // LOWER OBSIDIAN STAGE: Server Flag Carousel, Selector Pill, IP Card
+        // =====================================================================
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = VeyraSpacing.lg),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(statusColor)
-                )
-                Text(
-                    text = statusHeadline,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = statusColor
-                )
+            // Interactive Circular Server/Region Flag Strip (unique regions from live feed)
+            val regionHighlights = remember(uiState.servers, displayedServer?.id) {
+                if (uiState.servers.isEmpty()) {
+                    emptyList()
+                } else {
+                    val distinctByRegion = uiState.servers
+                        .groupBy { it.regionCode.ifBlank { it.id } }
+                        .values
+                        .map { group ->
+                            group.firstOrNull { it.id == displayedServer?.id } ?: group.first()
+                        }
+                    distinctByRegion
+                }
             }
 
-            Spacer(Modifier.height(4.dp))
+            if (regionHighlights.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(regionHighlights, key = { it.id }) { srv ->
+                        val isSelected = srv.regionCode.isNotBlank() &&
+                            srv.regionCode == displayedServer?.regionCode ||
+                            srv.id == displayedServer?.id
+                        val scale by animateFloatAsState(
+                            targetValue = if (isSelected) 1.14f else 0.90f,
+                            animationSpec = VeyraMotion.snappySpring(),
+                            label = "flagScale"
+                        )
+                        val alpha by animateFloatAsState(
+                            targetValue = if (isSelected) 1f else 0.48f,
+                            animationSpec = tween(220),
+                            label = "flagAlpha"
+                        )
 
-            Text(
-                text = when (tunnel.status) {
-                    ConnectionStatus.CONNECTED -> formatDurationHms(durationSec)
-                    ConnectionStatus.CONNECTING, ConnectionStatus.RECONNECTING -> tunnel.handshakeStatus
-                    ConnectionStatus.ERROR -> "Tunnel unavailable"
-                    ConnectionStatus.DISCONNECTED -> "Tap the shield to establish a secure tunnel"
-                },
-                style = if (tunnel.status == ConnectionStatus.CONNECTED) {
-                    MaterialTheme.typography.headlineMedium.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                } else {
-                    MaterialTheme.typography.bodySmall
-                },
-                color = if (tunnel.status == ConnectionStatus.CONNECTED) {
-                    MaterialTheme.colorScheme.onBackground
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .scale(scale)
+                                .alpha(alpha)
+                                .clip(CircleShape)
+                                .background(ext.surfaceElevated)
+                                .border(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) ext.borderHighlight else ext.borderSubtle,
+                                    shape = CircleShape
+                                )
+                                .clickable { onQuickSelectServer(srv) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (srv.regionFlag.isNotBlank()) {
+                                Text(text = srv.regionFlag, fontSize = 22.sp)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Public,
+                                    contentDescription = srv.regionName,
+                                    tint = ext.accentCobalt,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
-            Spacer(Modifier.height(14.dp))
-
-            VeyraConnectButton(
-                status = tunnel.status,
-                isDisconnecting = uiState.isDisconnecting,
-                enabled = !uiState.isFeedLoading || uiState.servers.isNotEmpty(),
-                onClick = onConnectToggle
-            )
-        }
-
-        // Connection Error Card with Reconnect CTA
-        AnimatedVisibility(visible = tunnel.status == ConnectionStatus.ERROR && !tunnel.errorMessage.isNullOrBlank()) {
+            // Sleek Outlined Selected Server Capsule Pill (opens full ServersScreen)
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
-                border = BorderStroke(1.dp, ext.accentError.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(VeyraRadius.pill),
+                color = ext.surfaceGlass,
+                border = BorderStroke(1.dp, ext.borderSubtle),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(VeyraRadius.pill))
+                    .clickable(onClick = onOpenServers)
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = displayedServer?.let { srv ->
+                            val region = srv.regionName.ifBlank { srv.profileName }
+                            val proto = shortProtocolName(srv.protocol, srv.protocolLabel)
+                            "$region • $proto"
+                        } ?: if (uiState.isFeedLoading) "Syncing Servers…" else "Select Server",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Choose server",
+                        tint = ext.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Connection Error Alert (when tunnel fails)
+            AnimatedVisibility(visible = tunnel.status == ConnectionStatus.ERROR && !tunnel.errorMessage.isNullOrBlank()) {
+                VeyraSurfaceCard(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    borderColor = ext.accentError.copy(alpha = 0.45f)
+                ) {
                     Row(
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -325,233 +465,143 @@ fun DashboardScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Button(
+                    Spacer(Modifier.height(12.dp))
+                    VeyraGradientButton(
+                        text = "Reconnect Tunnel",
                         onClick = onReconnect,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ext.accentError,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.align(Alignment.End)
-                    ) {
-                        Text("Reconnect", style = MaterialTheme.typography.labelMedium)
-                    }
+                        startColor = ext.accentError,
+                        endColor = Color(0xFFC62828)
+                    )
                 }
             }
-        }
 
-        // IP Address & Network Status Card
-        VeyraIpNetworkCard(
-            mobileIpInfo = uiState.mobileIpInfo,
-            tunnelStatus = tunnel.status,
-            publicIpState = uiState.publicIp,
-            onRefreshIp = onRefreshPublicIp,
-            onIpCopied = onPublicIpCopied
-        )
-
-        // Selected Server Shortcut Card
-        VeyraSurfaceCard(onClick = onOpenServers) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ext.surfaceElevated),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val flag = displayedServer?.regionFlag.orEmpty()
-                    if (flag.isNotBlank()) {
-                        Text(text = flag, style = MaterialTheme.typography.titleLarge)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Public,
-                            contentDescription = null,
-                            tint = ext.accentCobalt
-                        )
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = displayedServer?.profileName?.ifBlank { displayedServer.regionName }
-                            ?: if (uiState.isFeedLoading) "Syncing servers…" else "Select Server",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // GitHub Releases Update Alert Banner (if newer versionCode detected)
+            AnimatedVisibility(visible = uiState.appUpdate.availableUpdate != null) {
+                val upd = uiState.appUpdate.availableUpdate
+                if (upd != null) {
+                    VeyraSurfaceCard(
+                        onClick = onOpenUpdates,
+                        borderColor = ext.accentCobalt.copy(alpha = 0.45f)
                     ) {
-                        if (displayedServer != null) {
-                            Text(
-                                text = displayedServer.regionName.ifBlank { displayedServer.regionCode },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            VeyraProtocolPill(
-                                label = shortProtocolName(displayedServer.protocol, displayedServer.protocolLabel)
-                            )
-                        } else {
-                            Text(
-                                text = uiState.feedError ?: "Tap to choose a server",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(ext.accentCobalt.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = ext.accentCobalt,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Update v${upd.versionName} Available",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Signed GitHub Release • Tap to review",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = ext.accentCobalt
                             )
                         }
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                Column(horizontalAlignment = Alignment.End) {
-                    VeyraLatencyBadge(
-                        latencyMs = if (tunnel.status == ConnectionStatus.CONNECTED && tunnel.lastLatencyMs != null) {
-                            tunnel.lastLatencyMs
-                        } else {
-                            latencyProbe?.latencyMs
-                        },
-                        reachable = latencyProbe?.reachable
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Change",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ext.accentCobalt
-                    )
-                }
             }
-        }
 
-        // Upload & Download Real Traffic Statistics Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            VeyraSurfaceCard(modifier = Modifier.weight(1f)) {
+            // Polished IP Address & Network Status Card
+            VeyraIpNetworkCard(
+                mobileIpInfo = uiState.mobileIpInfo,
+                tunnelStatus = tunnel.status,
+                publicIpState = uiState.publicIp,
+                onRefreshIp = onRefreshPublicIp,
+                onIpCopied = onPublicIpCopied
+            )
+
+            // Compact Connection Details & DNS Shortcut Row
+            VeyraSurfaceCard(onClick = onOpenConnectionDetails) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowDownward,
-                        contentDescription = null,
-                        tint = ext.accentConnected,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "DOWNLOAD",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ext.textMuted
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = formatTrafficBytes(tunnel.rxBytes),
-                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "${tunnel.rxPackets} pkts",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ext.textMuted
-                )
-            }
-
-            VeyraSurfaceCard(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowUpward,
-                        contentDescription = null,
-                        tint = ext.accentCobalt,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "UPLOAD",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ext.textMuted
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = formatTrafficBytes(tunnel.txBytes),
-                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "${tunnel.txPackets} pkts",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ext.textMuted
-                )
-            }
-        }
-
-        // Network & Connection Details Shortcut Card
-        VeyraSurfaceCard(onClick = onOpenConnectionDetails) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Wifi,
-                    contentDescription = null,
-                    tint = ext.accentCobalt,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${uiState.mobileIpInfo.networkType} • ${uiState.mobileIpInfo.ipAddress.orEmpty().ifBlank { "No IP" }}",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(ext.surfaceElevated),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Dns,
                             contentDescription = null,
-                            tint = ext.textMuted,
-                            modifier = Modifier.size(13.dp)
+                            tint = ext.accentCobalt,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Tunnel Telemetry & Logs",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "DNS ${uiState.preferences.dnsProvider.label} (${uiState.preferences.dnsProvider.primaryIp}) • ${uiState.servers.size} nodes",
+                            text = "DNS ${uiState.preferences.dnsProvider.label} (${uiState.preferences.dnsProvider.primaryIp}) • ${uiState.servers.size} live nodes",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = "Connection details",
+                        tint = ext.textMuted
+                    )
                 }
-                Icon(
-                    imageVector = Icons.Rounded.Info,
-                    contentDescription = "Connection details",
-                    tint = ext.textMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(2.dp))
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = ext.textMuted
-                )
             }
-        }
 
-        Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun HeroTelemetryStat(
+    icon: ImageVector,
+    iconTint: Color,
+    value: String
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1
+        )
     }
 }

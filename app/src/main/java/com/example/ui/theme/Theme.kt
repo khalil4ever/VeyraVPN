@@ -21,11 +21,16 @@ data class VeyraExtendedColors(
     val surfaceGlass: Color,
     val surfaceElevated: Color,
     val borderSubtle: Color,
+    val borderHighlight: Color,
+    val dividerHairline: Color,
     val textMuted: Color,
     val accentConnected: Color,
+    val accentConnectedDeep: Color,
     val accentConnecting: Color,
     val accentError: Color,
     val accentCobalt: Color,
+    val gradientAccentStart: Color,
+    val gradientAccentEnd: Color,
     val heroGlowTop: Color,
     val heroGlowBottom: Color
 )
@@ -36,27 +41,32 @@ val LocalVeyraColors = staticCompositionLocalOf {
         surfaceGlass = VeyraDarkSurfaceGlass,
         surfaceElevated = VeyraDarkSurfaceElevated,
         borderSubtle = VeyraDarkBorder,
+        borderHighlight = VeyraDarkBorderHighlight,
+        dividerHairline = VeyraDarkDivider,
         textMuted = VeyraDarkTextMuted,
         accentConnected = VeyraEmeraldDark,
+        accentConnectedDeep = VeyraEmeraldDeep,
         accentConnecting = VeyraAmberDark,
         accentError = VeyraCoralDark,
-        accentCobalt = VeyraCobaltDark,
-        heroGlowTop = Color(0xFF131D31),
+        accentCobalt = VeyraVioletDark,
+        gradientAccentStart = VeyraVioletStart,
+        gradientAccentEnd = VeyraVioletEnd,
+        heroGlowTop = Color(0xFF0B1918),
         heroGlowBottom = VeyraDarkBackground
     )
 }
 
 private val DarkColorScheme = darkColorScheme(
-    primary = VeyraCobaltDark,
+    primary = VeyraVioletDark,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFF172B4D),
-    onPrimaryContainer = Color(0xFFDBEAFE),
+    primaryContainer = Color(0xFF1F1D4A),
+    onPrimaryContainer = Color(0xFFE4E2FF),
     secondary = VeyraEmeraldDark,
-    onSecondary = Color(0xFF022C22),
-    secondaryContainer = Color(0xFF064E3B),
-    onSecondaryContainer = Color(0xFFD1FAE5),
-    tertiary = VeyraTitanium,
-    onTertiary = Color(0xFF0F172A),
+    onSecondary = Color(0xFF03261C),
+    secondaryContainer = Color(0xFF09382C),
+    onSecondaryContainer = Color(0xFFCFFAEA),
+    tertiary = Color(0xFFCBD5E1),
+    onTertiary = Color(0xFF0E1118),
     background = VeyraDarkBackground,
     onBackground = VeyraDarkTextPrimary,
     surface = VeyraDarkSurface,
@@ -64,22 +74,22 @@ private val DarkColorScheme = darkColorScheme(
     surfaceVariant = VeyraDarkSurfaceElevated,
     onSurfaceVariant = VeyraDarkTextSecondary,
     outline = VeyraDarkBorder,
-    outlineVariant = Color(0xFF1E293B),
+    outlineVariant = VeyraDarkDivider,
     error = VeyraCoralDark,
     onError = Color.White,
-    errorContainer = Color(0xFF45141A),
-    onErrorContainer = Color(0xFFFECACA)
+    errorContainer = Color(0xFF341418),
+    onErrorContainer = Color(0xFFFFD4D4)
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = VeyraCobaltLight,
+    primary = VeyraVioletLight,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDBEAFE),
-    onPrimaryContainer = Color(0xFF1E3A8A),
+    primaryContainer = Color(0xFFE7E5FF),
+    onPrimaryContainer = Color(0xFF221B7A),
     secondary = VeyraEmeraldLight,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFD1FAE5),
-    onSecondaryContainer = Color(0xFF065F46),
+    secondaryContainer = Color(0xFFD4F6EA),
+    onSecondaryContainer = Color(0xFF064C37),
     tertiary = Color(0xFF334155),
     onTertiary = Color.White,
     background = VeyraLightBackground,
@@ -89,11 +99,11 @@ private val LightColorScheme = lightColorScheme(
     surfaceVariant = VeyraLightSurfaceElevated,
     onSurfaceVariant = VeyraLightTextSecondary,
     outline = VeyraLightBorder,
-    outlineVariant = Color(0xFFE2E8F0),
+    outlineVariant = VeyraLightDivider,
     error = VeyraCoralLight,
     onError = Color.White,
-    errorContainer = Color(0xFFFEE2E2),
-    onErrorContainer = Color(0xFF991B1B)
+    errorContainer = Color(0xFFFEE4E4),
+    onErrorContainer = Color(0xFF8C1D1E)
 )
 
 @Composable
@@ -114,12 +124,17 @@ fun VeyraVpnTheme(
             surfaceGlass = VeyraDarkSurfaceGlass,
             surfaceElevated = VeyraDarkSurfaceElevated,
             borderSubtle = VeyraDarkBorder,
+            borderHighlight = VeyraDarkBorderHighlight,
+            dividerHairline = VeyraDarkDivider,
             textMuted = VeyraDarkTextMuted,
             accentConnected = VeyraEmeraldDark,
+            accentConnectedDeep = VeyraEmeraldDeep,
             accentConnecting = VeyraAmberDark,
             accentError = VeyraCoralDark,
-            accentCobalt = VeyraCobaltDark,
-            heroGlowTop = Color(0xFF131D31),
+            accentCobalt = VeyraVioletDark,
+            gradientAccentStart = VeyraVioletStart,
+            gradientAccentEnd = VeyraVioletEnd,
+            heroGlowTop = Color(0xFF0A1617),
             heroGlowBottom = VeyraDarkBackground
         )
     } else {
@@ -128,12 +143,17 @@ fun VeyraVpnTheme(
             surfaceGlass = VeyraLightSurfaceGlass,
             surfaceElevated = VeyraLightSurfaceElevated,
             borderSubtle = VeyraLightBorder,
+            borderHighlight = VeyraLightBorderHighlight,
+            dividerHairline = VeyraLightDivider,
             textMuted = VeyraLightTextMuted,
             accentConnected = VeyraEmeraldLight,
+            accentConnectedDeep = Color(0xFFB5ECDA),
             accentConnecting = VeyraAmberLight,
             accentError = VeyraCoralLight,
-            accentCobalt = VeyraCobaltLight,
-            heroGlowTop = Color(0xFFE8EEF8),
+            accentCobalt = VeyraVioletLight,
+            gradientAccentStart = VeyraVioletLight,
+            gradientAccentEnd = Color(0xFF7D75FF),
+            heroGlowTop = Color(0xFFE7F5F0),
             heroGlowBottom = VeyraLightBackground
         )
     }

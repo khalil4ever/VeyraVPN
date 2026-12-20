@@ -245,39 +245,16 @@ fun LicenseActivationScreen(
 
                 Spacer(Modifier.height(18.dp))
 
-                Button(
+                com.example.ui.components.VeyraGradientButton(
+                    text = if (licenseState.isWorking) "Verifying License…" else "Activate License",
                     onClick = {
                         keyboard?.hide()
                         onActivate(keyInput)
                     },
                     enabled = keyInput.trim().length >= 10 && !licenseState.isWorking,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ext.accentCobalt,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                ) {
-                    if (licenseState.isWorking) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text("Verifying License…", style = MaterialTheme.typography.labelLarge)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.VerifiedUser,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Activate License", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
+                    loading = licenseState.isWorking,
+                    icon = Icons.Rounded.VerifiedUser
+                )
             }
 
             Spacer(Modifier.height(20.dp))

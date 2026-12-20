@@ -171,37 +171,21 @@ fun AccountScreen(
         }
 
         // Actions
-        Button(
+        com.example.ui.components.VeyraGradientButton(
+            text = if (licenseState.isWorking) "Verifying…" else "Verify License Online",
             onClick = onVerifyNow,
             enabled = !licenseState.isWorking,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = ext.accentCobalt)
-        ) {
-            if (licenseState.isWorking) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary
-                )
-                Spacer(Modifier.width(10.dp))
-                Text("Verifying…", style = MaterialTheme.typography.labelLarge)
-            } else {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Verify License Online", style = MaterialTheme.typography.labelLarge)
-            }
-        }
+            loading = licenseState.isWorking,
+            icon = Icons.Rounded.Refresh
+        )
 
         OutlinedButton(
             onClick = { showDeactivateDialog = true },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(50.dp),
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, ext.accentError.copy(alpha = 0.5f)),
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, ext.accentError.copy(alpha = 0.45f)),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.accentError)
         ) {
             Icon(

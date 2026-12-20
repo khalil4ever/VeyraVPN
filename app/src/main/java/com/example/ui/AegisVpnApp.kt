@@ -220,6 +220,16 @@ private fun VeyraMainShell(
                             viewModel.reconnectVpn()
                         }
                     },
+                    onQuickSelectServer = { server ->
+                        val wasConnected = uiState.tunnelState.status == ConnectionStatus.CONNECTED
+                        viewModel.selectServer(server)
+                        if (wasConnected) {
+                            viewModel.reconnectVpn(server.id)
+                            viewModel.emitNotice("Switching tunnel to ${server.regionName.ifBlank { server.profileName }}…")
+                        } else {
+                            viewModel.emitNotice("Selected ${server.regionName.ifBlank { server.profileName }}")
+                        }
+                    },
                     onRefreshPublicIp = { viewModel.refreshPublicIp(userInitiated = true) },
                     onPublicIpCopied = { viewModel.emitNotice(it) },
                     onOpenServers = { navigateTopTab(VeyraRoutes.SERVERS) },

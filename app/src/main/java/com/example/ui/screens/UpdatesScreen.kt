@@ -133,7 +133,7 @@ fun UpdatesScreen(
                     onClick = onCheckNow,
                     enabled = !updateState.isChecking && updateState.downloadStatus != AppUpdateDownloadStatus.DOWNLOADING,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(999.dp)
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
