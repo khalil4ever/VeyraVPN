@@ -41,6 +41,9 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.ui.AppUpdateDownloadStatus
 import com.example.ui.AppUpdateUiState
+import com.example.ui.components.GodkiGlassOutlineButton
+import com.example.ui.components.GodkiGlassSurface
+import com.example.ui.components.GodkiMotionButton
 import com.example.ui.components.VeyraSectionLabel
 import com.example.ui.components.VeyraSubScreenHeader
 import com.example.ui.components.VeyraSurfaceCard
@@ -78,15 +81,19 @@ fun UpdatesScreen(
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Installed Build Card
-            VeyraSurfaceCard {
+            // Installed Build Glass Card
+            GodkiGlassSurface(
+                cornerRadius = 22.dp,
+                accentColor = ext.accentCobalt,
+                contentPadding = 18.dp
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = ext.accentCobalt.copy(alpha = 0.14f),
+                        color = ext.accentCobalt.copy(alpha = 0.16f),
                         modifier = Modifier.size(46.dp)
                     ) {
                         Icon(
@@ -129,22 +136,24 @@ fun UpdatesScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                OutlinedButton(
-                    onClick = onCheckNow,
+                GodkiMotionButton(
+                    text = if (updateState.isChecking) "Checking GitHub Releases…" else "Check for Updates",
+                    icon = Icons.Rounded.Refresh,
+                    loading = updateState.isChecking,
                     enabled = !updateState.isChecking && updateState.downloadStatus != AppUpdateDownloadStatus.DOWNLOADING,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (updateState.isChecking) "Checking…" else "Check GitHub Releases")
-                }
+                    onClick = onCheckNow,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
-            // Available Release Card
+            // Available Release Glass Card
             if (update != null) {
                 VeyraSectionLabel("Available Release")
-                VeyraSurfaceCard(borderColor = ext.accentCobalt.copy(alpha = 0.45f)) {
+                GodkiGlassSurface(
+                    cornerRadius = 22.dp,
+                    accentColor = if (updateState.isMandatoryEnforced) ext.accentError else ext.gradientAccentStart,
+                    contentPadding = 18.dp
+                ) {
                     Text(
                         text = update.releaseTitle,
                         style = MaterialTheme.typography.titleLarge,
@@ -156,6 +165,18 @@ fun UpdatesScreen(
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
                         color = ext.accentCobalt
                     )
+                    if (updateState.formattedGraceCountdown.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (updateState.isMandatoryEnforced) {
+                                "Mandatory update required now (2-day grace period ended)"
+                            } else {
+                                "Optional grace window remaining: ${updateState.formattedGraceCountdown}"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = if (updateState.isMandatoryEnforced) ext.accentError else androidx.compose.ui.graphics.Color(0xFFF59E0B)
+                        )
+                    }
 
                     Spacer(Modifier.height(12.dp))
                     HorizontalDivider(color = ext.borderSubtle.copy(alpha = 0.6f))

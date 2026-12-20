@@ -194,76 +194,16 @@ fun VeyraGradientButton(
     startColor: Color? = null,
     endColor: Color? = null
 ) {
-    val ext = LocalVeyraColors.current
-    val haptic = LocalHapticFeedback.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled && !loading) 0.97f else 1f,
-        animationSpec = VeyraMotion.snappySpring(),
-        label = "gradBtnScale"
+    GodkiMotionButton(
+        text = text,
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        enabled = enabled,
+        loading = loading,
+        icon = icon,
+        startColor = startColor,
+        endColor = endColor
     )
-
-    val c1 = startColor ?: ext.gradientAccentStart
-    val c2 = endColor ?: ext.gradientAccentEnd
-    val shape = RoundedCornerShape(VeyraRadius.pill)
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(52.dp)
-            .scale(scale)
-            .clip(shape)
-            .background(
-                brush = Brush.horizontalGradient(
-                    colors = if (enabled) listOf(c1, c2) else listOf(ext.surfaceElevated, ext.surfaceElevated)
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (enabled) 0.28f else 0.05f),
-                        Color.Transparent
-                    )
-                ),
-                shape = shape
-            )
-            .clickable(
-                enabled = enabled && !loading,
-                interactionSource = interaction,
-                indication = null
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (loading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = Color.White
-                )
-            } else if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (enabled) Color.White else ext.textMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = if (enabled) Color.White else ext.textMuted
-            )
-        }
-    }
 }
 
 /**

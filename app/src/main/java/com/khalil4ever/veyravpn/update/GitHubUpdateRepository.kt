@@ -22,6 +22,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import com.squareup.moshi.Types
+import okhttp3.CacheControl
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -50,7 +52,7 @@ sealed interface VerifiedApkDownloadResult {
 }
 
 /**
- * GitHub Releases-based application updater for Veyra VPN.
+ * GitHub Releases-based application updater for Godki 5.0 VPN.
  *
  * Completely independent from the VPN server configuration feed.
  * Enforces HTTPS-only downloads, SHA-256 integrity verification, and Android APK signing
@@ -66,28 +68,28 @@ class GitHubUpdateRepository(
 ) {
     private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val releaseAdapter = moshi.adapter(GitHubReleaseDto::class.java)
+    private val releaseListAdapter = moshi.adapter<List<GitHubReleaseDto>>(
+        Types.newParameterizedType(List::class.java, GitHubReleaseDto::class.java)
+    )
     private val manifestAdapter = moshi.adapter(ReleaseVersionManifestDto::class.java)
 
     suspend fun checkForUpdate(
         onProgress: suspend (Float, String) -> Unit = { _, _ -> }
     ): GitHubUpdateCheckResult = withContext(Dispatchers.IO) {
-        val apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
+        val latestApiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
         try {
             onProgress(0.25f, "Checking GitHub Releases…")
             val req = Request.Builder()
-                .url(apiUrl)
+                .url(latestApiUrl)
+                .cacheControl(CacheControl.FORCE_NETWORK)
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .header("User-Agent", "VeyraVPN/$currentVersionName")
                 .build()
 
-            val release: GitHubReleaseDto = httpClient.newCall(req).execute().use { resp ->
+            var release: GitHubReleaseDto? = httpClient.newCall(req).execute().use { resp ->
                 when (resp.code) {
-                    404 -> return@withContext GitHubUpdateCheckResult.UpToDate(
-                        currentVersionCode = currentVersionCode,
-                        currentVersionName = currentVersionName,
-                        latestVersionName = currentVersionName
-                    )
+                    404 -> null
                     403, 429 -> return@withContext GitHubUpdateCheckResult.Error(
                         code = "RATE_LIMITED",
                         message = "GitHub update service rate limit reached. Try again later."
@@ -96,22 +98,38 @@ class GitHubUpdateRepository(
                         code = "GITHUB_UNAVAILABLE",
                         message = "GitHub Releases is temporarily unavailable (HTTP ${resp.code})."
                     )
+                    else -> {
+                        if (!resp.isSuccessful) {
+                            return@withContext GitHubUpdateCheckResult.Error(
+                                code = "HTTP_${resp.code}",
+                                message = "Unable to check GitHub Releases (HTTP ${resp.code})."
+                            )
+                        }
+                        val bodyStr = resp.body?.string().orEmpty()
+                        releaseAdapter.fromJson(bodyStr)
+                    }
                 }
-                if (!resp.isSuccessful) {
-                    return@withContext GitHubUpdateCheckResult.Error(
-                        code = "HTTP_${resp.code}",
-                        message = "Unable to check GitHub Releases (HTTP ${resp.code})."
-                    )
-                }
-                val bodyStr = resp.body?.string().orEmpty()
-                releaseAdapter.fromJson(bodyStr)
-                    ?: return@withContext GitHubUpdateCheckResult.Error(
-                        code = "INVALID_METADATA",
-                        message = "Invalid release metadata received from GitHub."
-                    )
             }
 
-            if (release.draft || release.prerelease) {
+            // If /releases/latest returned 404 or a release with no APK asset attached, scan recent releases
+            // to locate the newest published release that actually carries a downloadable APK.
+            val latestHasApk = release?.assets?.any { it.name.endsWith(".apk", ignoreCase = true) } == true
+            if (release == null || release.draft || release.prerelease || !latestHasApk) {
+                onProgress(0.45f, "Scanning published releases…")
+                val fallback = fetchNewestReleaseWithApk()
+                if (fallback != null) {
+                    release = fallback
+                }
+            }
+
+            val resolvedRelease = release
+                ?: return@withContext GitHubUpdateCheckResult.UpToDate(
+                    currentVersionCode = currentVersionCode,
+                    currentVersionName = currentVersionName,
+                    latestVersionName = currentVersionName
+                )
+
+            if (resolvedRelease.draft || resolvedRelease.prerelease) {
                 return@withContext GitHubUpdateCheckResult.UpToDate(
                     currentVersionCode = currentVersionCode,
                     currentVersionName = currentVersionName,
@@ -120,13 +138,13 @@ class GitHubUpdateRepository(
             }
 
             onProgress(0.6f, "Validating release manifest…")
-            val manifestAsset = release.assets.firstOrNull {
+            val manifestAsset = resolvedRelease.assets.firstOrNull {
                 it.name.equals("version.json", ignoreCase = true)
             }
             val manifest = manifestAsset?.let { fetchJsonManifest(it.browserDownloadUrl) }
 
             val remoteVersionCode = manifest?.versionCode?.takeIf { it > 0 }
-                ?: parseVersionCodeFromMetadata(release.tagName, release.body)
+                ?: parseVersionCodeFromMetadata(resolvedRelease.tagName, resolvedRelease.body)
 
             if (remoteVersionCode <= 0) {
                 return@withContext GitHubUpdateCheckResult.Error(
@@ -136,7 +154,7 @@ class GitHubUpdateRepository(
             }
 
             val remoteVersionName = manifest?.versionName?.takeIf { it.isNotBlank() }
-                ?: release.tagName.removePrefix("v").substringBefore("+").ifBlank { release.name }
+                ?: resolvedRelease.tagName.removePrefix("v").substringBefore("+").ifBlank { resolvedRelease.name }
 
             if (remoteVersionCode <= currentVersionCode) {
                 onProgress(1f, "Godki 5.0 VPN v$currentVersionName is up to date")
@@ -148,8 +166,8 @@ class GitHubUpdateRepository(
             }
 
             val apkAsset = manifest?.apkAssetName?.takeIf { it.isNotBlank() }?.let { desired ->
-                release.assets.firstOrNull { it.name == desired }
-            } ?: release.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+                resolvedRelease.assets.firstOrNull { it.name == desired }
+            } ?: resolvedRelease.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
 
             if (apkAsset == null || !apkAsset.browserDownloadUrl.startsWith("https://")) {
                 return@withContext GitHubUpdateCheckResult.Error(
@@ -159,13 +177,13 @@ class GitHubUpdateRepository(
             }
 
             onProgress(0.85f, "Fetching SHA-256 release checksum…")
-            val sha256Asset = release.assets.firstOrNull {
+            val sha256Asset = resolvedRelease.assets.firstOrNull {
                 it.name.endsWith(".sha256", ignoreCase = true) ||
                     it.name.equals("SHA256SUMS.txt", ignoreCase = true)
             }
             val expectedSha256 = manifest?.sha256?.trim()?.lowercase(Locale.ROOT)?.takeIf(::isValidSha256)
                 ?: sha256Asset?.let { fetchSha256FromAsset(it.browserDownloadUrl, apkAsset.name) }
-                ?: parseSha256FromReleaseBody(release.body)
+                ?: parseSha256FromReleaseBody(resolvedRelease.body)
 
             if (expectedSha256 == null) {
                 return@withContext GitHubUpdateCheckResult.Error(
@@ -177,18 +195,18 @@ class GitHubUpdateRepository(
             val isMandatory = (manifest?.mandatory == true) ||
                 ((manifest?.minSupportedVersionCode ?: 0) > currentVersionCode)
 
-            val notes = manifest?.releaseNotes?.takeIf { it.isNotBlank() } ?: release.body.trim()
+            val notes = manifest?.releaseNotes?.takeIf { it.isNotBlank() } ?: resolvedRelease.body.trim()
 
             onProgress(1f, "Update v$remoteVersionName ready")
             GitHubUpdateCheckResult.UpdateAvailable(
                 ResolvedGitHubUpdate(
-                    tagName = release.tagName,
+                    tagName = resolvedRelease.tagName,
                     versionCode = remoteVersionCode,
                     versionName = remoteVersionName,
-                    releaseTitle = release.name.ifBlank { "Godki 5.0 VPN v$remoteVersionName" },
+                    releaseTitle = resolvedRelease.name.ifBlank { "Godki 5.0 VPN v$remoteVersionName" },
                     releaseNotes = notes,
-                    publishedAt = release.publishedAt,
-                    releasePageUrl = release.htmlUrl,
+                    publishedAt = resolvedRelease.publishedAt,
+                    releasePageUrl = resolvedRelease.htmlUrl,
                     apkDownloadUrl = apkAsset.browserDownloadUrl,
                     apkFileName = apkAsset.name,
                     apkSizeBytes = apkAsset.size,
@@ -207,6 +225,27 @@ class GitHubUpdateRepository(
                 message = "Update check failed: ${e.message ?: "Unexpected error"}"
             )
         }
+    }
+
+    private fun fetchNewestReleaseWithApk(): GitHubReleaseDto? {
+        val url = "https://api.github.com/repos/$owner/$repo/releases?per_page=10"
+        val req = Request.Builder()
+            .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", "VeyraVPN/$currentVersionName")
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val raw = resp.body?.string().orEmpty()
+                val list = releaseListAdapter.fromJson(raw).orEmpty()
+                list.filter { !it.draft && !it.prerelease }
+                    .filter { rel -> rel.assets.any { it.name.endsWith(".apk", ignoreCase = true) && it.browserDownloadUrl.startsWith("https://") } }
+                    .maxByOrNull { rel -> parseVersionCodeFromMetadata(rel.tagName, rel.body) }
+            }
+        }.getOrNull()
     }
 
     suspend fun downloadAndVerifyApk(

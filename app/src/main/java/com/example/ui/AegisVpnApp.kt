@@ -40,6 +40,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.ui.components.GodkiUpdateModalDialog
 import com.example.ui.components.VeyraFloatingNavBar
 import com.example.ui.components.VeyraNavItem
 import com.example.ui.screens.AboutScreen
@@ -76,6 +77,15 @@ private val bottomTabs = listOf(
 @Composable
 fun AegisVpnApp(viewModel: VpnViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    // Automatically launch Android PackageInstaller as soon as an update triggered via "Update Now" finishes verification
+    LaunchedEffect(uiState.appUpdate.pendingAutoInstall, uiState.appUpdate.verifiedApkPath) {
+        if (uiState.appUpdate.pendingAutoInstall && !uiState.appUpdate.verifiedApkPath.isNullOrBlank()) {
+            viewModel.consumeAutoInstallTrigger()
+            viewModel.installVerifiedUpdate(context)
+        }
+    }
 
     VeyraVpnTheme(themeMode = uiState.preferences.themeMode) {
         when {
@@ -100,6 +110,19 @@ fun AegisVpnApp(viewModel: VpnViewModel) {
             else -> {
                 VeyraMainShell(uiState = uiState, viewModel = viewModel)
             }
+        }
+
+        // Automatic glassmorphic update popup with 2-day grace timer & mandatory enforcement
+        if (uiState.appUpdate.availableUpdate != null &&
+            (uiState.appUpdate.showUpdatePopup || uiState.appUpdate.isMandatoryEnforced)
+        ) {
+            GodkiUpdateModalDialog(
+                updateState = uiState.appUpdate,
+                onUpdateNow = { viewModel.startAppUpdateDownload(autoLaunchInstallerOnReady = true) },
+                onInstallVerified = { viewModel.installVerifiedUpdate(context) },
+                onCancelDownload = { viewModel.cancelAppUpdateDownload() },
+                onUpdateLater = { viewModel.dismissUpdatePopup() }
+            )
         }
     }
 }

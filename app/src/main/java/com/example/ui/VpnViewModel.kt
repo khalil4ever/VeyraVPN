@@ -31,6 +31,7 @@ import com.khalil4ever.veyravpn.network.PublicIpRepository
 import com.khalil4ever.veyravpn.update.GitHubUpdateCheckResult
 import com.khalil4ever.veyravpn.update.GitHubUpdateRepository
 import com.khalil4ever.veyravpn.update.ResolvedGitHubUpdate
+import com.khalil4ever.veyravpn.update.UpdateGracePeriodStore
 import com.khalil4ever.veyravpn.update.VerifiedApkDownloadResult
 import java.io.File
 import kotlinx.coroutines.Job
@@ -70,7 +71,15 @@ data class AppUpdateUiState(
     val verifiedSha256: String? = null,
     val verifiedSignerSha256: String? = null,
     val downloadError: String? = null,
-    val installError: String? = null
+    val installError: String? = null,
+    val showUpdatePopup: Boolean = false,
+    val dismissedForSession: Boolean = false,
+    val firstDetectedEpochMs: Long? = null,
+    val mandatoryDeadlineEpochMs: Long? = null,
+    val remainingGraceMillis: Long = UpdateGracePeriodStore.GRACE_PERIOD_MILLIS,
+    val isMandatoryEnforced: Boolean = false,
+    val formattedGraceCountdown: String = "",
+    val pendingAutoInstall: Boolean = false
 )
 
 data class LicenseUiState(
@@ -184,6 +193,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     private val apiService = VpnFeedApiService.create()
     private val vpnRepository = VpnRepository(apiService, preferencesRepository)
     private val githubUpdateRepository = GitHubUpdateRepository()
+    private val updateGraceStore = UpdateGracePeriodStore(application)
     private val licenseRepository = LicenseRepository(application)
     private val publicIpRepository = PublicIpRepository()
 
@@ -203,6 +213,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingConnectJob: Job? = null
     private var publicIpJob: Job? = null
     private var apkDownloadJob: Job? = null
+    private var graceTickerJob: Job? = null
     private var activeDownloadCall: Call? = null
 
     val uiState: StateFlow<VpnUiState> = combine(
@@ -307,9 +318,15 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                         checkForConfigUpdate(userInitiated = false)
                     }
                     verifyLicenseIfDue()
+                    if (appUpdateSlice.value.availableUpdate == null || appUpdateSlice.value.errorMessage != null) {
+                        checkForAppUpdateInternal(userInitiated = false)
+                    }
                 }
             }
         }
+
+        // Clear any expired update timer if this installed build already satisfied it
+        updateGraceStore.clearIfInstalled(BuildConfig.VERSION_CODE)
 
         // Initial public IP lookup on launch
         if (mobileIpState.value.isConnected) {
@@ -342,9 +359,13 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Initial background GitHub Releases check
+        // Initial + periodic background GitHub Releases detection
         viewModelScope.launch {
             checkForAppUpdateInternal(userInitiated = false)
+            while (true) {
+                delay(30 * 60_000L)
+                checkForAppUpdateInternal(userInitiated = false)
+            }
         }
     }
 
@@ -528,8 +549,10 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     // -------------------------------------------------------------------------
 
     fun checkForAppUpdateIfDue() {
+        // Always re-evaluate 2-day mandatory enforcement on foreground resume (even offline)
+        refreshGraceEnforcementNow()
         val elapsed = System.currentTimeMillis() - lastAppUpdateCheckEpochMs
-        if (elapsed >= 900_000L && !appUpdateSlice.value.isChecking) {
+        if (elapsed >= 300_000L && !appUpdateSlice.value.isChecking) {
             viewModelScope.launch {
                 checkForAppUpdateInternal(userInitiated = false)
             }
@@ -540,6 +563,83 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         if (appUpdateSlice.value.isChecking) return
         viewModelScope.launch {
             checkForAppUpdateInternal(userInitiated)
+        }
+    }
+
+    fun dismissUpdatePopup() {
+        val current = appUpdateSlice.value
+        if (current.isMandatoryEnforced) {
+            // Mandatory after 2-day grace window: cannot be cancelled or bypassed
+            return
+        }
+        appUpdateSlice.update {
+            it.copy(
+                showUpdatePopup = false,
+                dismissedForSession = true
+            )
+        }
+    }
+
+    fun reopenUpdatePopup() {
+        if (appUpdateSlice.value.availableUpdate != null) {
+            appUpdateSlice.update {
+                it.copy(showUpdatePopup = true, dismissedForSession = false)
+            }
+        }
+    }
+
+    fun consumeAutoInstallTrigger() {
+        appUpdateSlice.update { it.copy(pendingAutoInstall = false) }
+    }
+
+    private fun refreshGraceEnforcementNow() {
+        val current = appUpdateSlice.value
+        val update = current.availableUpdate ?: return
+        val enforcement = updateGraceStore.evaluateEnforcement(
+            remoteVersionCode = update.versionCode,
+            serverMandatory = update.isMandatory
+        )
+        appUpdateSlice.update { state ->
+            state.copy(
+                firstDetectedEpochMs = enforcement.firstDetectedEpochMs,
+                mandatoryDeadlineEpochMs = enforcement.deadlineEpochMs,
+                remainingGraceMillis = enforcement.remainingGraceMillis,
+                isMandatoryEnforced = enforcement.isMandatoryNow,
+                formattedGraceCountdown = enforcement.formattedCountdown,
+                showUpdatePopup = if (enforcement.isMandatoryNow) true else state.showUpdatePopup
+            )
+        }
+    }
+
+    private fun startGraceCountdownTicker() {
+        graceTickerJob?.cancel()
+        graceTickerJob = viewModelScope.launch {
+            while (isActive) {
+                val current = appUpdateSlice.value
+                val update = current.availableUpdate ?: break
+                val firstDetected = current.firstDetectedEpochMs
+                    ?: updateGraceStore.recordOrGetFirstDetectedEpochMs(update.versionCode)
+                val enforcement = UpdateGracePeriodStore.computeEnforcement(
+                    trackedVersionCode = update.versionCode,
+                    firstDetectedEpochMs = firstDetected,
+                    serverMandatory = update.isMandatory
+                )
+                appUpdateSlice.update { state ->
+                    state.copy(
+                        firstDetectedEpochMs = enforcement.firstDetectedEpochMs,
+                        mandatoryDeadlineEpochMs = enforcement.deadlineEpochMs,
+                        remainingGraceMillis = enforcement.remainingGraceMillis,
+                        isMandatoryEnforced = enforcement.isMandatoryNow,
+                        formattedGraceCountdown = enforcement.formattedCountdown,
+                        showUpdatePopup = if (enforcement.isMandatoryNow) true else state.showUpdatePopup
+                    )
+                }
+                if (enforcement.isMandatoryNow) {
+                    // Once mandatory is reached, no further countdown ticks needed
+                    break
+                }
+                delay(1_000L)
+            }
         }
     }
 
@@ -559,8 +659,13 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
             appUpdateSlice.update { it.copy(checkProgress = progress, statusMessage = stage) }
         }) {
             is GitHubUpdateCheckResult.UpdateAvailable -> {
+                val enforcement = updateGraceStore.evaluateEnforcement(
+                    remoteVersionCode = result.update.versionCode,
+                    serverMandatory = result.update.isMandatory
+                )
                 appUpdateSlice.update { current ->
                     val changed = current.availableUpdate?.versionCode != result.update.versionCode
+                    val shouldPopup = enforcement.isMandatoryNow || userInitiated || changed || !current.dismissedForSession
                     current.copy(
                         isChecking = false,
                         checkProgress = 1f,
@@ -574,19 +679,32 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                         verifiedApkPath = if (changed) null else current.verifiedApkPath,
                         verifiedSha256 = if (changed) null else current.verifiedSha256,
                         verifiedSignerSha256 = if (changed) null else current.verifiedSignerSha256,
-                        downloadError = if (changed) null else current.downloadError
+                        downloadError = if (changed) null else current.downloadError,
+                        firstDetectedEpochMs = enforcement.firstDetectedEpochMs,
+                        mandatoryDeadlineEpochMs = enforcement.deadlineEpochMs,
+                        remainingGraceMillis = enforcement.remainingGraceMillis,
+                        isMandatoryEnforced = enforcement.isMandatoryNow,
+                        formattedGraceCountdown = enforcement.formattedCountdown,
+                        showUpdatePopup = shouldPopup,
+                        dismissedForSession = if (changed || enforcement.isMandatoryNow) false else current.dismissedForSession
                     )
                 }
+                startGraceCountdownTicker()
             }
 
             is GitHubUpdateCheckResult.UpToDate -> {
+                graceTickerJob?.cancel()
+                updateGraceStore.clearIfInstalled(BuildConfig.VERSION_CODE)
                 appUpdateSlice.update {
                     it.copy(
                         isChecking = false,
                         checkProgress = 1f,
                         statusMessage = "You are on the latest version (v${result.currentVersionName})",
                         availableUpdate = null,
-                        errorMessage = null
+                        errorMessage = null,
+                        showUpdatePopup = false,
+                        isMandatoryEnforced = false,
+                        formattedGraceCountdown = ""
                     )
                 }
                 if (userInitiated) emitNotice("Godki 5.0 VPN v${result.currentVersionName} is up to date.")
@@ -606,7 +724,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startAppUpdateDownload() {
+    fun startAppUpdateDownload(autoLaunchInstallerOnReady: Boolean = false) {
         val update = appUpdateSlice.value.availableUpdate ?: return
         if (appUpdateSlice.value.downloadStatus == AppUpdateDownloadStatus.DOWNLOADING) return
 
@@ -642,7 +760,8 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                 verifiedSha256 = null,
                 verifiedSignerSha256 = null,
                 downloadError = null,
-                installError = null
+                installError = null,
+                pendingAutoInstall = false
             )
         }
 
@@ -680,7 +799,8 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                             verifiedApkPath = result.file.absolutePath,
                             verifiedSha256 = result.sha256Hex,
                             verifiedSignerSha256 = result.signerSha256Hex,
-                            downloadError = null
+                            downloadError = null,
+                            pendingAutoInstall = autoLaunchInstallerOnReady
                         )
                     }
                 }
@@ -692,7 +812,8 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                             downloadStage = "",
                             downloadedBytes = 0L,
                             downloadProgress = 0f,
-                            downloadError = null
+                            downloadError = null,
+                            pendingAutoInstall = false
                         )
                     }
                 }
@@ -702,7 +823,8 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             downloadStatus = AppUpdateDownloadStatus.FAILED,
                             downloadStage = "",
-                            downloadError = result.message
+                            downloadError = result.message,
+                            pendingAutoInstall = false
                         )
                     }
                 }
@@ -721,7 +843,8 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                 downloadStage = "",
                 downloadedBytes = 0L,
                 downloadProgress = 0f,
-                downloadError = null
+                downloadError = null,
+                pendingAutoInstall = false
             )
         }
     }
@@ -740,7 +863,10 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         }
         val res = GitHubUpdateRepository.launchApkInstaller(context, file)
         appUpdateSlice.update {
-            it.copy(installError = res.exceptionOrNull()?.message)
+            it.copy(
+                installError = res.exceptionOrNull()?.message,
+                pendingAutoInstall = false
+            )
         }
     }
 
@@ -982,6 +1108,11 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startVpnConnection(serverId: String? = null) {
+        if (appUpdateSlice.value.isMandatoryEnforced && appUpdateSlice.value.availableUpdate != null) {
+            reopenUpdatePopup()
+            VpnStateHolder.setError(null, "A mandatory Godki 5.0 VPN update is required before connecting.")
+            return
+        }
         if (!licenseSlice.value.isActivated) {
             VpnStateHolder.setError(null, "Activate your Godki 5.0 VPN license key before connecting.")
             return
