@@ -195,133 +195,112 @@ fun UpdatesScreen(
 
                     Spacer(Modifier.height(14.dp))
 
-                    when (updateState.downloadStatus) {
-                        AppUpdateDownloadStatus.IDLE, AppUpdateDownloadStatus.FAILED -> {
-                            if (!updateState.downloadError.isNullOrBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer,
-                                    border = BorderStroke(1.dp, ext.accentError.copy(alpha = 0.4f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.ErrorOutline,
-                                            contentDescription = null,
-                                            tint = ext.accentError,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = updateState.downloadError,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onErrorContainer
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(12.dp))
-                            }
-
-                            Button(
-                                onClick = onStartDownload,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = ext.accentCobalt)
+                    if (!updateState.downloadError.isNullOrBlank() &&
+                        updateState.downloadStatus == AppUpdateDownloadStatus.FAILED
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            border = BorderStroke(1.dp, ext.accentError.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Download & Verify APK", style = MaterialTheme.typography.labelLarge)
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = ext.accentError,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = updateState.downloadError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+
+                    if (updateState.downloadStatus == AppUpdateDownloadStatus.VERIFIED_READY) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = ext.accentConnected.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, ext.accentConnected.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = ext.accentConnected,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "Integrity & Signing Key Verified",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = ext.accentConnected
+                                    )
+                                    Text(
+                                        text = "SHA-256 and release certificate match installed app.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
 
-                        AppUpdateDownloadStatus.DOWNLOADING -> {
+                        if (!updateState.installError.isNullOrBlank()) {
+                            Spacer(Modifier.height(10.dp))
                             Text(
-                                text = updateState.downloadStage.ifBlank { "Downloading…" },
+                                text = updateState.installError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.accentError
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
+
+                    // ui-moments "Download Ring" width-morphing progress & verified check button
+                    com.example.ui.components.VeyraDownloadRingButton(
+                        status = updateState.downloadStatus,
+                        progress = updateState.downloadProgress,
+                        onStartDownload = onStartDownload,
+                        onInstallVerified = onInstallVerified
+                    )
+
+                    if (updateState.downloadStatus == AppUpdateDownloadStatus.DOWNLOADING) {
+                        Spacer(Modifier.height(10.dp))
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = updateState.downloadStage.ifBlank { "Downloading APK…" },
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            Spacer(Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { updateState.downloadProgress.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth(),
-                                color = ext.accentCobalt
-                            )
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(
                                 text = "${GitHubUpdateRepository.formatBytes(updateState.downloadedBytes)} / ${GitHubUpdateRepository.formatBytes(updateState.totalBytes)}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                                 color = ext.textMuted
                             )
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(10.dp))
                             OutlinedButton(
                                 onClick = onCancelDownload,
-                                modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Cancel Download")
-                            }
-                        }
-
-                        AppUpdateDownloadStatus.VERIFIED_READY -> {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = ext.accentConnected.copy(alpha = 0.14f),
-                                border = BorderStroke(1.dp, ext.accentConnected.copy(alpha = 0.4f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = null,
-                                        tint = ext.accentConnected,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Column {
-                                        Text(
-                                            text = "Integrity & Signing Key Verified",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = ext.accentConnected
-                                        )
-                                        Text(
-                                            text = "SHA-256 and release certificate match installed app.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (!updateState.installError.isNullOrBlank()) {
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    text = updateState.installError,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = ext.accentError
-                                )
-                            }
-
-                            Spacer(Modifier.height(14.dp))
-                            Button(
-                                onClick = onInstallVerified,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = ext.accentConnected)
-                            ) {
-                                Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Install Verified Update", style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }

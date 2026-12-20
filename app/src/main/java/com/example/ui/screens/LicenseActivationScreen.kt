@@ -39,8 +39,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.LicenseUiState
 import com.example.ui.components.VeyraSurfaceCard
+import com.example.ui.components.veyraErrorShake
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalVeyraColors
 
@@ -70,6 +74,13 @@ fun LicenseActivationScreen(
     val clipboard = LocalClipboardManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var keyInput by rememberSaveable { mutableStateOf("") }
+    var errorShakeCount by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(licenseState.errorMessage, licenseState.isWorking) {
+        if (!licenseState.isWorking && !licenseState.errorMessage.isNullOrBlank()) {
+            errorShakeCount++
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -117,7 +128,12 @@ fun LicenseActivationScreen(
 
             Spacer(Modifier.height(28.dp))
 
-            VeyraSurfaceCard {
+            VeyraSurfaceCard(
+                modifier = Modifier.veyraErrorShake(errorShakeCount),
+                borderColor = if (!licenseState.errorMessage.isNullOrBlank()) {
+                    ext.accentError.copy(alpha = 0.55f)
+                } else null
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)

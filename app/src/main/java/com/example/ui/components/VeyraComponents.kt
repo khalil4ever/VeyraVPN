@@ -26,12 +26,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalVeyraColors
+import com.example.ui.theme.VeyraRadius
+import com.example.ui.theme.VeyraSpacing
 import java.util.Locale
 
 @Composable
@@ -43,9 +46,23 @@ fun VeyraSurfaceCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val ext = LocalVeyraColors.current
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(VeyraRadius.lg)
     val bg = containerColor ?: ext.surfaceGlass
-    val border = borderColor ?: ext.borderSubtle
+
+    // Figma-grade subtle top specular rim highlight on elevated cards
+    val borderStroke = if (borderColor != null) {
+        BorderStroke(1.dp, borderColor)
+    } else {
+        BorderStroke(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    if (ext.isDark) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.85f),
+                    ext.borderSubtle
+                )
+            )
+        )
+    }
 
     Surface(
         modifier = modifier
@@ -53,12 +70,12 @@ fun VeyraSurfaceCard(
             .then(if (onClick != null) Modifier.clip(shape).clickable(onClick = onClick) else Modifier),
         shape = shape,
         color = bg,
-        border = BorderStroke(1.dp, border),
+        border = borderStroke,
         tonalElevation = if (ext.isDark) 0.dp else 1.dp,
         shadowElevation = if (ext.isDark) 0.dp else 2.dp
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(VeyraSpacing.md),
             content = content
         )
     }
@@ -73,7 +90,7 @@ fun VeyraSectionLabel(
         text = text.uppercase(Locale.US),
         style = MaterialTheme.typography.labelSmall,
         color = LocalVeyraColors.current.textMuted,
-        modifier = modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+        modifier = modifier.padding(horizontal = VeyraSpacing.xxs, vertical = VeyraSpacing.xxs)
     )
 }
 
@@ -84,20 +101,29 @@ fun VeyraSubScreenHeader(
     onBack: () -> Unit,
     trailing: (@Composable () -> Unit)? = null
 ) {
+    val ext = LocalVeyraColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = VeyraSpacing.sm, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back",
-                tint = MaterialTheme.colorScheme.onBackground
-            )
+        Surface(
+            shape = CircleShape,
+            color = ext.surfaceElevated,
+            border = BorderStroke(1.dp, ext.borderSubtle),
+            modifier = Modifier.size(40.dp)
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -128,7 +154,7 @@ fun VeyraProtocolPill(
     val ext = LocalVeyraColors.current
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(VeyraRadius.xs),
         color = ext.surfaceElevated,
         border = BorderStroke(1.dp, ext.borderSubtle)
     ) {
@@ -159,8 +185,8 @@ fun VeyraLatencyBadge(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(dotColor.copy(alpha = 0.12f))
+            .clip(RoundedCornerShape(VeyraRadius.xs))
+            .background(dotColor.copy(alpha = 0.13f))
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)

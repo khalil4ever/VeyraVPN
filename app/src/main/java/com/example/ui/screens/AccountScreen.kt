@@ -16,9 +16,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Devices
-import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
@@ -153,20 +152,15 @@ fun AccountScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(
-                    onClick = {
+                com.example.ui.components.VeyraCopyMorphButton(
+                    idleLabel = "Copy ID",
+                    copiedLabel = "Copied",
+                    onCopy = {
                         val info = "License ID: ${session?.licenseId ?: "None"}\nInstallation ID: ${licenseState.installationId.take(16)}"
                         clipboard.setText(AnnotatedString(info))
                         onCopyInfo("License & installation reference copied.")
                     }
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy license reference",
-                        tint = ext.accentCobalt,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                )
             }
             Spacer(Modifier.height(10.dp))
             Text(
@@ -210,7 +204,11 @@ fun AccountScreen(
             border = BorderStroke(1.dp, ext.accentError.copy(alpha = 0.5f)),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.accentError)
         ) {
-            Icon(Icons.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Logout,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
             Spacer(Modifier.width(8.dp))
             Text("Sign Out / Switch License Key", style = MaterialTheme.typography.labelLarge)
         }

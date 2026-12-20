@@ -55,19 +55,15 @@ fun ConnectionDetailsScreen(
             subtitle = tunnel.status.name,
             onBack = onBack,
             trailing = {
-                IconButton(
-                    onClick = {
+                com.example.ui.components.VeyraCopyMorphButton(
+                    idleLabel = "Copy",
+                    copiedLabel = "Copied",
+                    onCopy = {
                         val logDump = tunnel.diagnosticLogs.joinToString("\n").ifBlank { "No diagnostic entries yet." }
                         clipboard.setText(AnnotatedString(logDump))
                         onCopyLogs("Diagnostic logs copied to clipboard.")
                     }
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy diagnostic logs",
-                        tint = ext.accentCobalt
-                    )
-                }
+                )
             }
         )
 

@@ -7,6 +7,9 @@ import android.net.VpnService
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,15 +20,10 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,9 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -44,6 +40,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.ui.components.VeyraFloatingNavBar
+import com.example.ui.components.VeyraNavItem
 import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.AccountScreen
 import com.example.ui.screens.ConnectionDetailsScreen
@@ -68,17 +66,11 @@ private object VeyraRoutes {
     const val ABOUT = "about"
 }
 
-private data class BottomNavTab(
-    val route: String,
-    val label: String,
-    val icon: ImageVector
-)
-
 private val bottomTabs = listOf(
-    BottomNavTab(VeyraRoutes.DASHBOARD, "Dashboard", Icons.Rounded.Shield),
-    BottomNavTab(VeyraRoutes.SERVERS, "Servers", Icons.Rounded.Public),
-    BottomNavTab(VeyraRoutes.ACCOUNT, "License", Icons.Rounded.VerifiedUser),
-    BottomNavTab(VeyraRoutes.SETTINGS, "Settings", Icons.Rounded.Settings)
+    VeyraNavItem(VeyraRoutes.DASHBOARD, "Shield", Icons.Rounded.Shield),
+    VeyraNavItem(VeyraRoutes.SERVERS, "Servers", Icons.Rounded.Public),
+    VeyraNavItem(VeyraRoutes.ACCOUNT, "License", Icons.Rounded.VerifiedUser),
+    VeyraNavItem(VeyraRoutes.SETTINGS, "Settings", Icons.Rounded.Settings)
 )
 
 @Composable
@@ -118,7 +110,6 @@ private fun VeyraMainShell(
     viewModel: VpnViewModel
 ) {
     val context = LocalContext.current
-    val ext = LocalVeyraColors.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingServerIdForPermission by remember { mutableStateOf<String?>(null) }
@@ -200,33 +191,19 @@ private fun VeyraMainShell(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 0.dp
-                ) {
-                    bottomTabs.forEach { tab ->
-                        val selected = currentRoute == tab.route
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = { navigateTopTab(tab.route) },
-                            icon = { Icon(imageVector = tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = ext.accentCobalt,
-                                selectedTextColor = ext.accentCobalt,
-                                indicatorColor = ext.accentCobalt.copy(alpha = 0.14f),
-                                unselectedIconColor = ext.textMuted,
-                                unselectedTextColor = ext.textMuted
-                            )
-                        )
-                    }
-                }
+                VeyraFloatingNavBar(
+                    items = bottomTabs,
+                    currentRoute = currentRoute,
+                    onSelect = ::navigateTopTab
+                )
             }
         }
     ) { innerPadding ->
         NavHost(
             navController = navController,
             startDestination = VeyraRoutes.DASHBOARD,
+            enterTransition = { fadeIn(animationSpec = tween(220)) },
+            exitTransition = { fadeOut(animationSpec = tween(180)) },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
