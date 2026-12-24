@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Icon
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.api.VpnServerDto
+import com.example.data.preferences.SavedFastIp
 import com.example.ui.VpnUiState
 import com.example.ui.components.VeyraConnectButton
 import com.example.ui.components.VeyraGradientButton
@@ -90,6 +92,9 @@ fun DashboardScreen(
     onQuickSelectServer: (VpnServerDto) -> Unit,
     onRefreshPublicIp: () -> Unit,
     onPublicIpCopied: (String) -> Unit,
+    onToggleSaveCurrent: () -> Unit = {},
+    onConnectSavedFastIp: (SavedFastIp) -> Unit = {},
+    onRemoveSavedFastIp: (String) -> Unit = {},
     onOpenServers: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAccount: () -> Unit,
@@ -522,13 +527,97 @@ fun DashboardScreen(
             }
 
             // Polished IP Address & Network Status Card
+            val savableServerId = if (tunnel.status == ConnectionStatus.CONNECTED) {
+                tunnel.activeServer?.id
+            } else {
+                uiState.preferences.lastSuccessfulServerId
+                    ?.takeIf { id -> uiState.servers.any { it.id == id } }
+            }
             VeyraIpNetworkCard(
                 mobileIpInfo = uiState.mobileIpInfo,
                 tunnelStatus = tunnel.status,
                 publicIpState = uiState.publicIp,
                 onRefreshIp = onRefreshPublicIp,
-                onIpCopied = onPublicIpCopied
+                onIpCopied = onPublicIpCopied,
+                isCurrentSaved = savableServerId != null &&
+                    uiState.preferences.savedFastIps.any { it.serverId == savableServerId },
+                canSaveCurrent = savableServerId != null,
+                onToggleSaveCurrent = onToggleSaveCurrent
             )
+
+            // Saved Fast IPs: tap a row to reconnect that exact server/IP
+            if (uiState.preferences.savedFastIps.isNotEmpty()) {
+                VeyraSurfaceCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = null,
+                            tint = ext.accentConnecting,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Saved Fast IPs",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    uiState.preferences.savedFastIps.forEach { fav ->
+                        val available = uiState.servers.any { it.id == fav.serverId && it.enabled }
+                        val isActive = tunnel.status == ConnectionStatus.CONNECTED &&
+                            tunnel.activeServer?.id == fav.serverId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(VeyraRadius.pill))
+                                .background(ext.surfaceElevated.copy(alpha = if (available) 1f else 0.5f))
+                                .clickable(enabled = available) { onConnectSavedFastIp(fav) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = fav.exitIp.ifBlank { "Saved server" },
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = if (available) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        ext.textMuted
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when {
+                                        !available -> "${fav.label} • Unavailable"
+                                        isActive -> "${fav.label} • Connected"
+                                        else -> "${fav.label} • Tap to connect"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isActive) ext.accentConnected else ext.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = "Remove from Saved Fast IPs",
+                                tint = ext.accentConnecting,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onRemoveSavedFastIp(fav.serverId) }
+                                    .padding(2.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+            }
 
             // Compact Connection Details & DNS Shortcut Row
             VeyraSurfaceCard(onClick = onOpenConnectionDetails) {

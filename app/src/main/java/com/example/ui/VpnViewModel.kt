@@ -9,6 +9,7 @@ import com.example.data.api.VpnFeedApiService
 import com.example.data.api.VpnFeedResponse
 import com.example.data.api.VpnServerDto
 import com.example.data.preferences.DnsProvider
+import com.example.data.preferences.SavedFastIp
 import com.example.data.preferences.ThemeMode
 import com.example.data.preferences.UdpForwardMode
 import com.example.data.preferences.UserPreferences
@@ -114,7 +115,9 @@ data class PublicIpUiState(
     val viaVpnTunnel: Boolean = false,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
-    val lastUpdatedEpochMs: Long = 0L
+    val lastUpdatedEpochMs: Long = 0L,
+    /** True when [ipAddress] is the persisted last-known IP, not a fresh lookup. */
+    val isStale: Boolean = false
 )
 
 data class VpnUiState(
@@ -211,6 +214,31 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     private var lastAppUpdateCheckEpochMs: Long = 0L
     private var lastLicenseVerifyEpochMs: Long = 0L
     private var pendingConnectJob: Job? = null
+
+    // --- Auto-failover session (user-initiated connect attempts only) ---
+    private var failoverJob: Job? = null
+    private var connectWatchdogJob: Job? = null
+    private var failoverActive: Boolean = false
+    private var failoverGeneration: Long = 0L
+    private var failoverAttemptCount: Int = 0
+    private var failoverOriginServer: VpnServerDto? = null
+    private var failoverCurrentServerId: String? = null
+    private val failoverTriedServerIds = mutableSetOf<String>()
+    private val failoverTriedHosts = mutableSetOf<String>()
+    private var lastHandledFailoverErrorEventId: Long = 0L
+    private var failoverHandlingInProgress: Boolean = false
+
+    // Persisted last-known IP, mirrored from preferences for offline display.
+    @Volatile private var cachedPublicIp: PublicIpUiState? = null
+
+    // Saved Fast IP server IDs in saved order, mirrored for failover ordering.
+    @Volatile private var savedFastIpServerIds: List<String> = emptyList()
+
+    private companion object {
+        const val MAX_FAILOVER_ATTEMPTS = 10
+        const val FAILOVER_DELAY_MS = 1_200L
+        const val CONNECT_TIMEOUT_MS = 45_000L
+    }
     private var publicIpJob: Job? = null
     private var apkDownloadJob: Job? = null
     private var graceTickerJob: Job? = null
@@ -236,7 +264,11 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         val prefs = core.prefs
         val tunnel = core.tunnel
 
-        val candidateSelectedId = core.selectedOverride ?: prefs.selectedServerId
+        // One-tap reconnect: default to the last server that actually
+        // connected, ahead of a plain (never-connected) selection.
+        val candidateSelectedId = core.selectedOverride
+            ?: prefs.lastSuccessfulServerId
+            ?: prefs.selectedServerId
         val resolvedSelectedId = candidateSelectedId
             ?.takeIf { id -> feed.servers.any { it.id == id } }
             ?: feed.servers.firstOrNull()?.id
@@ -288,6 +320,31 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                 lastStatus = tunnel.status
                 lastServerId = tunnel.activeServer?.id
 
+                if (becameConnected) {
+                    // Remember this server (and exit IP if already known) so
+                    // the next launch defaults to it for one-tap reconnect.
+                    endFailoverSession()
+                    tunnel.activeServer?.id?.let { serverId ->
+                        val knownExitIp = publicIpSlice.value
+                            .takeIf { it.viaVpnTunnel && !it.isStale }
+                            ?.ipAddress
+                        viewModelScope.launch {
+                            preferencesRepository.saveLastSuccessfulServer(serverId, knownExitIp)
+                        }
+                    }
+                }
+                if (tunnel.status == ConnectionStatus.ERROR && failoverActive &&
+                    tunnel.activeServer?.id == failoverCurrentServerId &&
+                    tunnel.errorEventId != 0L &&
+                    tunnel.errorEventId != lastHandledFailoverErrorEventId
+                ) {
+                    lastHandledFailoverErrorEventId = tunnel.errorEventId
+                    handleFailoverFailure(
+                        failedServer = tunnel.activeServer,
+                        reason = tunnel.errorMessage,
+                        generation = failoverGeneration
+                    )
+                }
                 if (becameConnected || becameDisconnected) {
                     refreshPublicIp(userInitiated = false)
                 }
@@ -303,14 +360,10 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                     if (info.isConnected) {
                         refreshPublicIp(userInitiated = false)
                     } else {
+                        // Never clear the IP on network loss: keep showing
+                        // the last known IP, marked stale.
                         publicIpJob?.cancel()
-                        publicIpSlice.value = PublicIpUiState(
-                            ipAddress = null,
-                            countryCode = null,
-                            viaVpnTunnel = false,
-                            isLoading = false,
-                            errorMessage = "No network connection"
-                        )
+                        publicIpSlice.value = stalePublicIpState("No network connection")
                     }
                 }
                 if (!prev.isConnected && info.isConnected && licenseSlice.value.isActivated) {
@@ -328,9 +381,35 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         // Clear any expired update timer if this installed build already satisfied it
         updateGraceStore.clearIfInstalled(BuildConfig.VERSION_CODE)
 
+        // Seed the dashboard with the persisted last-known IP immediately,
+        // so it shows even with no bundle / no network, then refresh if online.
+        viewModelScope.launch {
+            preferencesRepository.preferencesFlow.collect { prefs ->
+                savedFastIpServerIds = prefs.savedFastIps.map { it.serverId }
+                val ip = prefs.lastKnownPublicIp
+                if (!ip.isNullOrBlank()) {
+                    val cached = PublicIpUiState(
+                        ipAddress = ip,
+                        countryCode = prefs.lastKnownPublicIpCountry,
+                        viaVpnTunnel = prefs.lastKnownPublicIpViaVpn,
+                        isLoading = false,
+                        errorMessage = null,
+                        lastUpdatedEpochMs = prefs.lastKnownPublicIpEpochMs,
+                        isStale = true
+                    )
+                    cachedPublicIp = cached
+                    if (publicIpSlice.value.ipAddress.isNullOrBlank()) {
+                        publicIpSlice.value = cached
+                    }
+                }
+            }
+        }
+
         // Initial public IP lookup on launch
         if (mobileIpState.value.isConnected) {
             refreshPublicIp(userInitiated = false)
+        } else {
+            publicIpSlice.value = stalePublicIpState("No network connection")
         }
 
         // Initial license check against Keystore + Backend
@@ -884,13 +963,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         val netInfo = refreshMobileIp()
         if (!netInfo.isConnected) {
             publicIpJob?.cancel()
-            publicIpSlice.value = PublicIpUiState(
-                ipAddress = null,
-                countryCode = null,
-                viaVpnTunnel = false,
-                isLoading = false,
-                errorMessage = "No network connection"
-            )
+            publicIpSlice.value = stalePublicIpState("No network connection")
             if (userInitiated) emitNotice("Connect to Wi-Fi or Cellular to refresh IP.")
             return
         }
@@ -902,27 +975,47 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         publicIpJob?.cancel()
         publicIpJob = viewModelScope.launch {
             publicIpSlice.update { current ->
-                // Clear stale IP if switching between direct ISP and VPN exit route
-                val routeChanged = current.viaVpnTunnel != isVpnConnected
+                // Keep the last known IP visible while refreshing (even if
+                // the route changed); it is only replaced by a fresh lookup.
+                val shown = current.ipAddress?.takeIf { it.isNotBlank() }
+                    ?: cachedPublicIp?.ipAddress
                 current.copy(
-                    ipAddress = if (routeChanged) null else current.ipAddress,
-                    countryCode = if (routeChanged) null else current.countryCode,
-                    viaVpnTunnel = isVpnConnected,
+                    ipAddress = shown,
+                    countryCode = current.countryCode ?: cachedPublicIp?.countryCode,
+                    viaVpnTunnel = if (shown == null) isVpnConnected else current.viaVpnTunnel,
                     isLoading = true,
-                    errorMessage = null
+                    errorMessage = null,
+                    isStale = shown != null
                 )
             }
 
             when (val res = publicIpRepository.fetchPublicIp(isVpnConnected, targetServer)) {
                 is PublicIpLookupResult.Success -> {
+                    val nowMs = System.currentTimeMillis()
                     publicIpSlice.value = PublicIpUiState(
                         ipAddress = res.ipAddress,
                         countryCode = res.countryCode,
                         viaVpnTunnel = res.viaVpnTunnel,
                         isLoading = false,
                         errorMessage = null,
-                        lastUpdatedEpochMs = System.currentTimeMillis()
+                        lastUpdatedEpochMs = nowMs,
+                        isStale = false
                     )
+                    // Persist for offline / next-launch display, and record
+                    // the exit IP against the connected server.
+                    preferencesRepository.saveLastKnownPublicIp(
+                        ipAddress = res.ipAddress,
+                        countryCode = res.countryCode,
+                        viaVpn = res.viaVpnTunnel,
+                        epochMs = nowMs
+                    )
+                    if (res.viaVpnTunnel) {
+                        VpnStateHolder.state.value.activeServer?.id?.let { serverId ->
+                            preferencesRepository.saveLastSuccessfulServer(serverId, res.ipAddress, nowMs)
+                            // Keep a starred favorite's exit IP current.
+                            preferencesRepository.updateFastIpExitIp(serverId, res.ipAddress)
+                        }
+                    }
                     if (userInitiated) {
                         val kind = if (res.viaVpnTunnel) "VPN exit IP" else "Public IP"
                         emitNotice("$kind updated: ${res.ipAddress}")
@@ -930,16 +1023,261 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 is PublicIpLookupResult.Failure -> {
-                    publicIpSlice.update { current ->
-                        current.copy(
-                            viaVpnTunnel = res.viaVpnTunnel,
-                            isLoading = false,
-                            errorMessage = res.message
-                        )
-                    }
+                    // Lookup failed (e.g. no bundle): fall back to last known.
+                    publicIpSlice.value = stalePublicIpState(res.message)
                     if (userInitiated) emitNotice(res.message)
                 }
             }
+        }
+    }
+
+    /** Last-known IP state for offline / failed lookups; never blanks the IP. */
+    private fun stalePublicIpState(errorMessage: String?): PublicIpUiState {
+        val current = publicIpSlice.value
+        val cached = cachedPublicIp
+        val ip = current.ipAddress?.takeIf { it.isNotBlank() } ?: cached?.ipAddress
+        return PublicIpUiState(
+            ipAddress = ip,
+            countryCode = if (ip == current.ipAddress) current.countryCode else cached?.countryCode,
+            viaVpnTunnel = if (ip == current.ipAddress) current.viaVpnTunnel else (cached?.viaVpnTunnel ?: false),
+            isLoading = false,
+            errorMessage = errorMessage,
+            lastUpdatedEpochMs = if (ip == current.ipAddress && current.lastUpdatedEpochMs > 0L) {
+                current.lastUpdatedEpochMs
+            } else {
+                cached?.lastUpdatedEpochMs ?: 0L
+            },
+            isStale = ip != null
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Auto-failover: keep trying different servers until one connects
+    // -------------------------------------------------------------------------
+
+    private fun beginFailoverSession(origin: VpnServerDto) {
+        failoverGeneration++
+        failoverActive = true
+        failoverHandlingInProgress = false
+        failoverAttemptCount = 1
+        failoverOriginServer = origin
+        failoverCurrentServerId = origin.id
+        failoverTriedServerIds.clear()
+        failoverTriedHosts.clear()
+        markServerTried(origin)
+        startConnectWatchdog(origin, failoverGeneration)
+    }
+
+    private fun markServerTried(server: VpnServerDto) {
+        failoverTriedServerIds.add(server.id)
+        server.effectiveEndpointHost.trim().lowercase()
+            .takeIf { it.isNotBlank() }
+            ?.let { failoverTriedHosts.add(it) }
+        server.serverHost.trim().lowercase()
+            .takeIf { it.isNotBlank() }
+            ?.let { failoverTriedHosts.add(it) }
+    }
+
+    /** Session finished (connected or gave up); does not touch the tunnel. */
+    private fun endFailoverSession() {
+        failoverActive = false
+        failoverHandlingInProgress = false
+        failoverJob?.cancel()
+        failoverJob = null
+        connectWatchdogJob?.cancel()
+        connectWatchdogJob = null
+    }
+
+    /** User cancelled: stop failover so no further servers are tried. */
+    private fun cancelFailover() {
+        failoverGeneration++
+        endFailoverSession()
+    }
+
+    private fun startConnectWatchdog(server: VpnServerDto, generation: Long) {
+        connectWatchdogJob?.cancel()
+        connectWatchdogJob = viewModelScope.launch {
+            delay(CONNECT_TIMEOUT_MS)
+            if (!failoverActive || generation != failoverGeneration) return@launch
+            val tunnel = VpnStateHolder.state.value
+            if (tunnel.status == ConnectionStatus.CONNECTING &&
+                tunnel.activeServer?.id == server.id
+            ) {
+                VpnStateHolder.appendDiagnostic(
+                    "Connection timed out • Trying next server…"
+                )
+                AegisVpnService.disconnect(getApplication())
+                handleFailoverFailure(
+                    failedServer = server,
+                    reason = "Connection timed out",
+                    generation = generation
+                )
+            }
+        }
+    }
+
+    private fun isNonFailoverError(reason: String?): Boolean {
+        val msg = reason?.lowercase().orEmpty()
+        if (msg.isBlank()) return false
+        return listOf(
+            "no network", "license", "subscription", "access key",
+            "mandatory", "update is required", "permission",
+            "expired", "not activated", "activate your"
+        ).any { msg.contains(it) }
+    }
+
+    private fun nextFailoverServer(): VpnServerDto? {
+        val origin = failoverOriginServer
+        return feedSlice.value.servers
+            .withIndex()
+            .filter { (_, server) ->
+                server.enabled &&
+                    server.id !in failoverTriedServerIds &&
+                    server.effectiveEndpointHost.trim().lowercase() !in failoverTriedHosts &&
+                    server.serverHost.trim().lowercase() !in failoverTriedHosts
+            }
+            .sortedWith(
+                compareBy(
+                    { (_, server) ->
+                        // Saved Fast IPs first (in saved order), then the rest.
+                        val favIndex = savedFastIpServerIds.indexOf(server.id)
+                        if (favIndex >= 0) favIndex else Int.MAX_VALUE
+                    },
+                    { (_, server) ->
+                        // Same region + protocol first, then same region,
+                        // then same protocol, then everything else.
+                        val sameRegion = origin != null &&
+                            ((origin.regionCode.isNotBlank() &&
+                                server.regionCode.equals(origin.regionCode, ignoreCase = true)) ||
+                                (origin.regionName.isNotBlank() &&
+                                    server.regionName.equals(origin.regionName, ignoreCase = true)))
+                        val sameProtocol = origin != null &&
+                            server.protocol.equals(origin.protocol, ignoreCase = true)
+                        when {
+                            sameRegion && sameProtocol -> 0
+                            sameRegion -> 1
+                            sameProtocol -> 2
+                            else -> 3
+                        }
+                    },
+                    { (index, _) -> index }
+                )
+            )
+            .firstOrNull()?.value
+    }
+
+    private fun handleFailoverFailure(
+        failedServer: VpnServerDto?,
+        reason: String?,
+        generation: Long
+    ) {
+        if (!failoverActive || generation != failoverGeneration) return
+        if (failoverHandlingInProgress) return
+        if (VpnStateHolder.state.value.status == ConnectionStatus.CONNECTED) return
+        if (isNonFailoverError(reason)) {
+            endFailoverSession()
+            return
+        }
+        if (!refreshMobileIp().isConnected) {
+            endFailoverSession()
+            return
+        }
+        val maxAttempts = minOf(feedSlice.value.servers.size, MAX_FAILOVER_ATTEMPTS)
+        val next = if (failoverAttemptCount < maxAttempts) nextFailoverServer() else null
+        if (next == null) {
+            val tried = failoverAttemptCount
+            endFailoverSession()
+            val label = failedServer?.let { it.regionName.ifBlank { it.profileName } }
+            emitNotice(
+                "Couldn't connect after trying $tried server" +
+                    (if (tried == 1) "" else "s") +
+                    (if (!label.isNullOrBlank()) " (last: $label)" else "") +
+                    ". Tap Connect to retry."
+            )
+            VpnStateHolder.appendDiagnostic("Auto-failover stopped • $tried server(s) tried")
+            return
+        }
+
+        failoverHandlingInProgress = true
+        failoverJob?.cancel()
+        failoverJob = viewModelScope.launch {
+            delay(FAILOVER_DELAY_MS)
+            if (!failoverActive || generation != failoverGeneration) return@launch
+            failoverAttemptCount++
+            markServerTried(next)
+            val name = next.regionName.ifBlank { next.profileName }.ifBlank { "next server" }
+            val protocol = next.protocolLabel.ifBlank { next.protocol }
+            emitNotice("Trying next server… $name $protocol (${failoverAttemptCount}/$maxAttempts)")
+            VpnStateHolder.appendDiagnostic(
+                "Trying next server… $name $protocol (${failoverAttemptCount}/$maxAttempts)"
+            )
+            failoverHandlingInProgress = false
+            failoverCurrentServerId = next.id
+            startConnectAttempt(next.id, isFailoverAttempt = true)
+        }
+    }
+
+
+    // -------------------------------------------------------------------------
+    // Saved Fast IPs: star a fast connection, tap to reconnect it exactly
+    // -------------------------------------------------------------------------
+
+    /** Server that can be starred now: connected server, else last successful. */
+    private fun savableServer(): VpnServerDto? {
+        val tunnel = VpnStateHolder.state.value
+        if (tunnel.status == ConnectionStatus.CONNECTED) {
+            tunnel.activeServer?.let { return it }
+        }
+        val lastId = uiState.value.preferences.lastSuccessfulServerId ?: return null
+        return feedSlice.value.servers.firstOrNull { it.id == lastId }
+    }
+
+    fun isCurrentConnectionSaved(): Boolean {
+        val server = savableServer() ?: return false
+        return uiState.value.preferences.savedFastIps.any { it.serverId == server.id }
+    }
+
+    /** Star / unstar the current (or last successful) connection. */
+    fun toggleSaveCurrentConnection() {
+        val prefs = uiState.value.preferences
+        val server = savableServer()
+        if (server == null) {
+            emitNotice("Connect first, then star it to save this fast IP.")
+            return
+        }
+        if (prefs.savedFastIps.any { it.serverId == server.id }) {
+            removeSavedFastIp(server.id)
+            return
+        }
+        val exitIp = publicIpSlice.value
+            .takeIf { it.viaVpnTunnel }
+            ?.ipAddress?.takeIf { it.isNotBlank() }
+            ?: prefs.lastSuccessfulExitIp?.takeIf { prefs.lastSuccessfulServerId == server.id }
+            ?: prefs.lastKnownPublicIp?.takeIf { prefs.lastKnownPublicIpViaVpn }
+            ?: ""
+        val region = server.regionName.ifBlank { server.profileName }.ifBlank { "VPN" }
+        val protocol = server.protocolLabel.ifBlank { server.protocol }
+        val label = if (protocol.isBlank()) region else "$region • $protocol"
+        viewModelScope.launch {
+            preferencesRepository.saveFastIp(
+                SavedFastIp(
+                    serverId = server.id,
+                    exitIp = exitIp,
+                    label = label,
+                    savedEpochMs = System.currentTimeMillis()
+                )
+            )
+            emitNotice(
+                if (exitIp.isBlank()) "Saved $label to Fast IPs ⭐"
+                else "Saved $exitIp ($label) to Fast IPs ⭐"
+            )
+        }
+    }
+
+    fun removeSavedFastIp(serverId: String) {
+        viewModelScope.launch {
+            preferencesRepository.removeFastIp(serverId)
+            emitNotice("Removed from Saved Fast IPs")
         }
     }
 
@@ -1067,8 +1405,21 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun ensureSelectedServer(resolvedList: List<VpnServerDto>) {
+        val prefs = preferencesRepository.preferencesFlow.first()
+        // Default to the last successfully connected server so one tap on
+        // Connect reconnects the same server / IP as last time.
         val storedId = selectedServerOverride.value
-            ?: preferencesRepository.preferencesFlow.first().selectedServerId
+            ?: prefs.lastSuccessfulServerId
+            ?: prefs.selectedServerId
+        if (storedId != null && resolvedList.any { it.id == storedId } &&
+            selectedServerOverride.value == null &&
+            prefs.lastSuccessfulServerId == storedId
+        ) {
+            selectedServerOverride.value = storedId
+            if (prefs.selectedServerId != storedId) {
+                preferencesRepository.setSelectedServerId(storedId)
+            }
+        }
         if (storedId == null || resolvedList.none { it.id == storedId }) {
             val preferred = resolvedList.firstOrNull {
                 it.protocol.contains("vless", ignoreCase = true)
@@ -1100,6 +1451,8 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectServer(server: VpnServerDto) {
+        // Manual selection takes over from any auto-failover in progress.
+        cancelFailover()
         selectedServerOverride.value = server.id
         VpnStateHolder.onServerSelected(server)
         viewModelScope.launch {
@@ -1108,12 +1461,18 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startVpnConnection(serverId: String? = null) {
+        startConnectAttempt(serverId, isFailoverAttempt = false)
+    }
+
+    private fun startConnectAttempt(serverId: String?, isFailoverAttempt: Boolean) {
         if (appUpdateSlice.value.isMandatoryEnforced && appUpdateSlice.value.availableUpdate != null) {
+            cancelFailover()
             reopenUpdatePopup()
             VpnStateHolder.setError(null, "A mandatory Godki 5.0 VPN update is required before connecting.")
             return
         }
         if (!licenseSlice.value.isActivated) {
+            cancelFailover()
             VpnStateHolder.setError(null, "Activate your Godki 5.0 VPN license key before connecting.")
             return
         }
@@ -1124,12 +1483,14 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
 
         val netInfo = refreshMobileIp()
         if (!netInfo.isConnected) {
+            cancelFailover()
             pendingConnectJob?.cancel()
             VpnStateHolder.setError(target, "No network connection. Connect to Wi-Fi or Mobile Data and try again.")
             return
         }
 
         if (target == null) {
+            cancelFailover()
             val msg = if (feedSlice.value.isLoading) {
                 "Syncing server configurations… Please wait a moment and tap Connect again."
             } else {
@@ -1142,6 +1503,12 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
 
         isDisconnectingState.value = false
         selectedServerOverride.value = target.id
+        if (!isFailoverAttempt) {
+            // Fresh user-initiated attempt: arm auto-failover from here.
+            beginFailoverSession(target)
+        } else {
+            startConnectWatchdog(target, failoverGeneration)
+        }
         val currentPrefs = uiState.value.preferences
         VpnStateHolder.setConnecting(
             server = target,
@@ -1160,7 +1527,10 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun reconnectVpn(serverId: String? = null) {
-        if (!licenseSlice.value.isActivated) return
+        if (!licenseSlice.value.isActivated) {
+            cancelFailover()
+            return
+        }
         val servers = feedSlice.value.servers
         val target = serverId?.let { id -> servers.firstOrNull { it.id == id } }
             ?: VpnStateHolder.state.value.activeServer
@@ -1169,6 +1539,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
 
         val netInfo = refreshMobileIp()
         if (!netInfo.isConnected) {
+            cancelFailover()
             pendingConnectJob?.cancel()
             VpnStateHolder.setError(target, "No network connection. Connect to Wi-Fi or Mobile Data and try again.")
             return
@@ -1176,6 +1547,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
 
         isDisconnectingState.value = false
         if (target != null) {
+            beginFailoverSession(target)
             selectedServerOverride.value = target.id
             val currentPrefs = uiState.value.preferences
             VpnStateHolder.setConnecting(
@@ -1196,6 +1568,8 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectVpn() {
+        // User disconnect/cancel stops auto-failover immediately.
+        cancelFailover()
         pendingConnectJob?.cancel()
         pendingConnectJob = null
         val status = VpnStateHolder.state.value.status

@@ -32,6 +32,8 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
@@ -74,6 +76,9 @@ fun VeyraIpNetworkCard(
     publicIpState: PublicIpUiState,
     onRefreshIp: () -> Unit,
     onIpCopied: (String) -> Unit,
+    isCurrentSaved: Boolean = false,
+    canSaveCurrent: Boolean = false,
+    onToggleSaveCurrent: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ext = LocalVeyraColors.current
@@ -137,10 +142,12 @@ fun VeyraIpNetworkCard(
     )
 
     val resolvedIp = publicIpState.ipAddress?.takeIf { it.isNotBlank() }
+    // Always show the last known IP, even offline / with no bundle;
+    // it is labelled stale below until a fresh lookup replaces it.
     val displayIpText = when {
-        !mobileIpInfo.isConnected -> "Offline"
-        publicIpState.isLoading && resolvedIp == null -> "Resolving…"
         resolvedIp != null -> resolvedIp
+        !mobileIpInfo.isConnected -> "Offline"
+        publicIpState.isLoading -> "Resolving…"
         !publicIpState.errorMessage.isNullOrBlank() -> "Unavailable"
         else -> "—"
     }
@@ -253,10 +260,11 @@ fun VeyraIpNetworkCard(
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = if (isVpnOnline && publicIpState.viaVpnTunnel) {
-                            "VPN EXIT IP"
-                        } else {
-                            "PUBLIC IP ADDRESS"
+                        text = when {
+                            publicIpState.isStale && publicIpState.viaVpnTunnel -> "LAST KNOWN VPN EXIT IP"
+                            publicIpState.isStale -> "LAST KNOWN IP"
+                            isVpnOnline && publicIpState.viaVpnTunnel -> "VPN EXIT IP"
+                            else -> "PUBLIC IP ADDRESS"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isVpnOnline && publicIpState.viaVpnTunnel) ext.accentConnected else ext.textMuted
@@ -283,7 +291,16 @@ fun VeyraIpNetworkCard(
                     )
                 }
 
-                if (!publicIpState.errorMessage.isNullOrBlank() && resolvedIp == null && mobileIpInfo.isConnected) {
+                if (publicIpState.isStale && resolvedIp != null) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Last known • tap Refresh",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ext.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else if (!publicIpState.errorMessage.isNullOrBlank() && resolvedIp == null && mobileIpInfo.isConnected) {
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = publicIpState.errorMessage,
@@ -293,6 +310,39 @@ fun VeyraIpNetworkCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            if (canSaveCurrent) {
+                Surface(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleSaveCurrent()
+                        },
+                    shape = CircleShape,
+                    color = if (isCurrentSaved) {
+                        ext.accentConnecting.copy(alpha = 0.18f)
+                    } else {
+                        ext.surfaceElevated
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isCurrentSaved) ext.accentConnecting.copy(alpha = 0.55f) else ext.borderSubtle
+                    )
+                ) {
+                    Icon(
+                        imageVector = if (isCurrentSaved) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                        contentDescription = if (isCurrentSaved) {
+                            "Remove from Saved Fast IPs"
+                        } else {
+                            "Save to Fast IPs"
+                        },
+                        tint = if (isCurrentSaved) ext.accentConnecting else ext.textMuted,
+                        modifier = Modifier.padding(8.dp).size(18.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
             }
 
             if (!publicIpState.countryCode.isNullOrBlank()) {

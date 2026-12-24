@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -37,6 +39,14 @@ enum class UdpForwardMode(val label: String) {
     DNS_ONLY("DNS Only")
 }
 
+/** A starred fast connection: exact server + the exit IP it gave. */
+data class SavedFastIp(
+    val serverId: String,
+    val exitIp: String,
+    val label: String,
+    val savedEpochMs: Long = 0L
+)
+
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val selectedServerId: String? = null,
@@ -61,7 +71,19 @@ data class UserPreferences(
     val firstSeenUpdateEpochMs: Long = 0L,
     val savedAccessKey: String = "",
     val trackedUsageScopeKey: String = "",
-    val trackedUsageBytes: Long = 0L
+    val trackedUsageBytes: Long = 0L,
+    // Last known public / VPN-exit IP, kept across restarts and offline periods
+    // so the dashboard always shows the IP from its last use.
+    val lastKnownPublicIp: String? = null,
+    val lastKnownPublicIpCountry: String? = null,
+    val lastKnownPublicIpViaVpn: Boolean = false,
+    val lastKnownPublicIpEpochMs: Long = 0L,
+    // Last server that actually reached CONNECTED (one-tap reconnect target).
+    val lastSuccessfulServerId: String? = null,
+    val lastSuccessfulExitIp: String? = null,
+    val lastSuccessfulEpochMs: Long = 0L,
+    // Starred fast connections (Saved Fast IPs), newest first.
+    val savedFastIps: List<SavedFastIp> = emptyList()
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -91,6 +113,14 @@ class UserPreferencesRepository(private val context: Context) {
         val SAVED_ACCESS_KEY = stringPreferencesKey("saved_access_key")
         val TRACKED_USAGE_SCOPE_KEY = stringPreferencesKey("tracked_usage_scope_key")
         val TRACKED_USAGE_BYTES = longPreferencesKey("tracked_usage_bytes")
+        val LAST_KNOWN_PUBLIC_IP = stringPreferencesKey("last_known_public_ip")
+        val LAST_KNOWN_PUBLIC_IP_COUNTRY = stringPreferencesKey("last_known_public_ip_country")
+        val LAST_KNOWN_PUBLIC_IP_VIA_VPN = booleanPreferencesKey("last_known_public_ip_via_vpn")
+        val LAST_KNOWN_PUBLIC_IP_EPOCH_MS = longPreferencesKey("last_known_public_ip_epoch_ms")
+        val LAST_SUCCESSFUL_SERVER_ID = stringPreferencesKey("last_successful_server_id")
+        val LAST_SUCCESSFUL_EXIT_IP = stringPreferencesKey("last_successful_exit_ip")
+        val LAST_SUCCESSFUL_EPOCH_MS = longPreferencesKey("last_successful_epoch_ms")
+        val SAVED_FAST_IPS_JSON = stringPreferencesKey("saved_fast_ips_json")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.aegisDataStore.data.map { prefs ->
@@ -130,7 +160,15 @@ class UserPreferencesRepository(private val context: Context) {
             firstSeenUpdateEpochMs = prefs[Keys.FIRST_SEEN_UPDATE_EPOCH_MS] ?: 0L,
             savedAccessKey = prefs[Keys.SAVED_ACCESS_KEY] ?: "",
             trackedUsageScopeKey = prefs[Keys.TRACKED_USAGE_SCOPE_KEY] ?: "",
-            trackedUsageBytes = (prefs[Keys.TRACKED_USAGE_BYTES] ?: 0L).coerceAtLeast(0L)
+            trackedUsageBytes = (prefs[Keys.TRACKED_USAGE_BYTES] ?: 0L).coerceAtLeast(0L),
+            lastKnownPublicIp = prefs[Keys.LAST_KNOWN_PUBLIC_IP]?.takeIf { it.isNotBlank() },
+            lastKnownPublicIpCountry = prefs[Keys.LAST_KNOWN_PUBLIC_IP_COUNTRY]?.takeIf { it.isNotBlank() },
+            lastKnownPublicIpViaVpn = prefs[Keys.LAST_KNOWN_PUBLIC_IP_VIA_VPN] ?: false,
+            lastKnownPublicIpEpochMs = prefs[Keys.LAST_KNOWN_PUBLIC_IP_EPOCH_MS] ?: 0L,
+            lastSuccessfulServerId = prefs[Keys.LAST_SUCCESSFUL_SERVER_ID]?.takeIf { it.isNotBlank() },
+            lastSuccessfulExitIp = prefs[Keys.LAST_SUCCESSFUL_EXIT_IP]?.takeIf { it.isNotBlank() },
+            lastSuccessfulEpochMs = prefs[Keys.LAST_SUCCESSFUL_EPOCH_MS] ?: 0L,
+            savedFastIps = decodeSavedFastIps(prefs[Keys.SAVED_FAST_IPS_JSON])
         )
     }
 
@@ -265,10 +303,126 @@ class UserPreferencesRepository(private val context: Context) {
         return updatedTotal
     }
 
+    /** Persist every successful public-IP lookup; never cleared on network loss. */
+    suspend fun saveLastKnownPublicIp(
+        ipAddress: String,
+        countryCode: String?,
+        viaVpn: Boolean,
+        epochMs: Long = System.currentTimeMillis()
+    ) {
+        if (ipAddress.isBlank()) return
+        context.aegisDataStore.edit { prefs ->
+            prefs[Keys.LAST_KNOWN_PUBLIC_IP] = ipAddress.trim()
+            if (countryCode.isNullOrBlank()) {
+                prefs.remove(Keys.LAST_KNOWN_PUBLIC_IP_COUNTRY)
+            } else {
+                prefs[Keys.LAST_KNOWN_PUBLIC_IP_COUNTRY] = countryCode.trim()
+            }
+            prefs[Keys.LAST_KNOWN_PUBLIC_IP_VIA_VPN] = viaVpn
+            prefs[Keys.LAST_KNOWN_PUBLIC_IP_EPOCH_MS] = epochMs
+        }
+    }
+
+    /**
+     * Remember the last server that reached CONNECTED. A null [exitIp] keeps
+     * any previously recorded exit IP for that same server.
+     */
+    suspend fun saveLastSuccessfulServer(
+        serverId: String,
+        exitIp: String? = null,
+        epochMs: Long = System.currentTimeMillis()
+    ) {
+        if (serverId.isBlank()) return
+        context.aegisDataStore.edit { prefs ->
+            val sameServer = prefs[Keys.LAST_SUCCESSFUL_SERVER_ID] == serverId
+            prefs[Keys.LAST_SUCCESSFUL_SERVER_ID] = serverId
+            when {
+                !exitIp.isNullOrBlank() -> prefs[Keys.LAST_SUCCESSFUL_EXIT_IP] = exitIp.trim()
+                !sameServer -> prefs.remove(Keys.LAST_SUCCESSFUL_EXIT_IP)
+            }
+            prefs[Keys.LAST_SUCCESSFUL_EPOCH_MS] = epochMs
+        }
+    }
+
+
+    /** Star a fast connection. Dedupes by serverId; re-saving updates exit IP/label. */
+    suspend fun saveFastIp(favorite: SavedFastIp) {
+        if (favorite.serverId.isBlank()) return
+        context.aegisDataStore.edit { prefs ->
+            val existing = decodeSavedFastIps(prefs[Keys.SAVED_FAST_IPS_JSON])
+            val updated = listOf(favorite) + existing.filter { it.serverId != favorite.serverId }
+            prefs[Keys.SAVED_FAST_IPS_JSON] = encodeSavedFastIps(updated)
+        }
+    }
+
+    /** Refresh a saved favorite's exit IP in place (order preserved). */
+    suspend fun updateFastIpExitIp(serverId: String, exitIp: String) {
+        if (serverId.isBlank() || exitIp.isBlank()) return
+        context.aegisDataStore.edit { prefs ->
+            val existing = decodeSavedFastIps(prefs[Keys.SAVED_FAST_IPS_JSON])
+            if (existing.any { it.serverId == serverId && it.exitIp != exitIp }) {
+                prefs[Keys.SAVED_FAST_IPS_JSON] = encodeSavedFastIps(
+                    existing.map { if (it.serverId == serverId) it.copy(exitIp = exitIp.trim()) else it }
+                )
+            }
+        }
+    }
+
+    suspend fun removeFastIp(serverId: String) {
+        if (serverId.isBlank()) return
+        context.aegisDataStore.edit { prefs ->
+            val updated = decodeSavedFastIps(prefs[Keys.SAVED_FAST_IPS_JSON])
+                .filter { it.serverId != serverId }
+            if (updated.isEmpty()) {
+                prefs.remove(Keys.SAVED_FAST_IPS_JSON)
+            } else {
+                prefs[Keys.SAVED_FAST_IPS_JSON] = encodeSavedFastIps(updated)
+            }
+        }
+    }
+
     suspend fun clearTrackedBandwidthUsage() {
         context.aegisDataStore.edit { prefs ->
             prefs.remove(Keys.TRACKED_USAGE_SCOPE_KEY)
             prefs.remove(Keys.TRACKED_USAGE_BYTES)
+        }
+    }
+
+    private companion object {
+        fun encodeSavedFastIps(list: List<SavedFastIp>): String {
+            val array = JSONArray()
+            list.forEach { fav ->
+                array.put(
+                    JSONObject()
+                        .put("serverId", fav.serverId)
+                        .put("exitIp", fav.exitIp)
+                        .put("label", fav.label)
+                        .put("savedEpochMs", fav.savedEpochMs)
+                )
+            }
+            return array.toString()
+        }
+
+        fun decodeSavedFastIps(json: String?): List<SavedFastIp> {
+            if (json.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val array = JSONArray(json)
+                buildList {
+                    for (i in 0 until array.length()) {
+                        val obj = array.optJSONObject(i) ?: continue
+                        val serverId = obj.optString("serverId")
+                        if (serverId.isBlank()) continue
+                        add(
+                            SavedFastIp(
+                                serverId = serverId,
+                                exitIp = obj.optString("exitIp"),
+                                label = obj.optString("label"),
+                                savedEpochMs = obj.optLong("savedEpochMs", 0L)
+                            )
+                        )
+                    }
+                }.distinctBy { it.serverId }
+            }.getOrDefault(emptyList())
         }
     }
 }

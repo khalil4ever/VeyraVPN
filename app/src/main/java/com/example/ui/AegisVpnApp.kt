@@ -255,6 +255,24 @@ private fun VeyraMainShell(
                     },
                     onRefreshPublicIp = { viewModel.refreshPublicIp(userInitiated = true) },
                     onPublicIpCopied = { viewModel.emitNotice(it) },
+                    onToggleSaveCurrent = { viewModel.toggleSaveCurrentConnection() },
+                    onConnectSavedFastIp = { fav ->
+                        val server = uiState.servers.firstOrNull { it.id == fav.serverId && it.enabled }
+                        when {
+                            server == null ->
+                                viewModel.emitNotice("That saved server is no longer available.")
+                            uiState.tunnelState.status == ConnectionStatus.CONNECTED &&
+                                uiState.tunnelState.activeServer?.id == fav.serverId ->
+                                viewModel.emitNotice("Already connected to ${fav.label} ⭐")
+                            uiState.tunnelState.status == ConnectionStatus.CONNECTED -> {
+                                viewModel.selectServer(server)
+                                viewModel.reconnectVpn(server.id)
+                                viewModel.emitNotice("Switching to saved ${fav.label}…")
+                            }
+                            else -> requestConnect(fav.serverId)
+                        }
+                    },
+                    onRemoveSavedFastIp = { viewModel.removeSavedFastIp(it) },
                     onOpenServers = { navigateTopTab(VeyraRoutes.SERVERS) },
                     onOpenSettings = { navigateTopTab(VeyraRoutes.SETTINGS) },
                     onOpenAccount = { navigateTopTab(VeyraRoutes.ACCOUNT) },
