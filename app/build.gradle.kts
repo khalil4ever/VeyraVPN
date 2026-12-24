@@ -12,7 +12,9 @@ val localProps = Properties().apply {
 }
 
 fun propOrEnv(key: String, default: String = ""): String =
-    localProps.getProperty(key) ?: System.getenv(key) ?: default
+    localProps.getProperty(key)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(key)?.takeIf { it.isNotBlank() }
+        ?: default
 
 val pasteDecryptionKey: String =
     propOrEnv("PASTE_DECRYPTION_KEY", "3noFbcyINf7d3Eh6WSCK4jp+D9SJ6PEm0N3EE0CzYkE=")
@@ -36,8 +38,8 @@ android {
         applicationId = "com.khalil4ever.veyravpn"
         minSdk = 24
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.2.4"
+        versionCode = 9
+        versionName = "1.2.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PASTE_DECRYPTION_KEY", "\"$pasteDecryptionKey\"")
