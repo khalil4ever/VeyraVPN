@@ -8,6 +8,7 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -84,12 +85,13 @@ class LicenseRepository(
     private val verifyReqAdapter = moshi.adapter(LicenseVerifyRequest::class.java)
     private val verifyResAdapter = moshi.adapter(VerifyResponseDto::class.java)
 
-    fun getLocalSession(): StoredLicenseSession? = vault.loadSession()
+    fun getLocalSession(): StoredLicenseSession? = runCatching { vault.loadSession() }.getOrNull()
 
-    fun getInstallationId(): String = vault.getOrCreateInstallationId()
+    fun getInstallationId(): String = runCatching { vault.getOrCreateInstallationId() }.getOrDefault("")
 
     suspend fun activateLicense(rawKey: String): LicenseOutcome = withContext(Dispatchers.IO) {
-        val cleanedKey = rawKey.trim().uppercase().replace(Regex("\\s+"), "")
+      try {
+        val cleanedKey = rawKey.take(512).trim().uppercase().replace(Regex("\\s+"), "")
         if (cleanedKey.length < 10) {
             return@withContext LicenseOutcome.Rejected(
                 code = "INVALID_FORMAT",
@@ -137,7 +139,7 @@ class LicenseRepository(
                         customerRef = dto.license.customerRef,
                         lastVerifiedEpochMs = System.currentTimeMillis()
                     )
-                    vault.saveSession(session)
+                    runCatching { vault.saveSession(session) }
                     LicenseOutcome.Active(session = session, verifiedOnline = true)
                 } else {
                     val code = dto?.error ?: "HTTP_${response.code}"
@@ -158,10 +160,20 @@ class LicenseRepository(
                 message = "Activation failed: ${e.message ?: "Unexpected error"}"
             )
         }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        // Vault/Keystore, payload, endpoint (require) or request construction failures
+        // must surface as an error message, never crash the app on paste/activate.
+        LicenseOutcome.NetworkError(
+            message = "Activation failed: ${e.message ?: "Unexpected error"}. Please try again."
+        )
+      }
     }
 
     suspend fun verifyExistingLicense(): LicenseOutcome = withContext(Dispatchers.IO) {
-        val current = vault.loadSession()
+      try {
+        val current = runCatching { vault.loadSession() }.getOrNull()
         if (current == null || !current.isActivatedLocally || current.token.isNullOrBlank()) {
             return@withContext LicenseOutcome.Rejected(
                 code = "NOT_ACTIVATED",
@@ -199,10 +211,10 @@ class LicenseRepository(
                         customerRef = dto.license.customerRef,
                         lastVerifiedEpochMs = System.currentTimeMillis()
                     )
-                    vault.saveSession(updated)
+                    runCatching { vault.saveSession(updated) }
                     LicenseOutcome.Active(session = updated, verifiedOnline = true)
                 } else if (response.code in listOf(401, 403, 404)) {
-                    vault.clearActivationKeepingInstallId()
+                    runCatching { vault.clearActivationKeepingInstallId() }
                     LicenseOutcome.Rejected(
                         code = dto?.error ?: "INVALID_SESSION",
                         message = dto?.message ?: "Your license is no longer active on this device.",
@@ -220,10 +232,17 @@ class LicenseRepository(
         } catch (e: Exception) {
             offlineFallbackOrError(current, e.message ?: "Unable to verify license.")
         }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        LicenseOutcome.NetworkError(
+            message = "Unable to verify license: ${e.message ?: "Unexpected error"}. Please try again."
+        )
+      }
     }
 
     fun deactivateLocalSession() {
-        vault.clearActivationKeepingInstallId()
+        runCatching { vault.clearActivationKeepingInstallId() }
     }
 
     private fun offlineFallbackOrError(

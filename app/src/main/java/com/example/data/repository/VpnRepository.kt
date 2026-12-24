@@ -8,6 +8,7 @@ import com.example.vpn.PayloadHandshakeHelper
 import com.squareup.moshi.JsonAdapter
 import com.squareup.moshi.Moshi
 import java.security.GeneralSecurityException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -76,7 +77,8 @@ class VpnRepository(
         moshi.adapter(VpnFeedResponse::class.java)
 
     suspend fun fetchVpnFeed(): FeedLoadResult = withContext(Dispatchers.IO) {
-        val (cachedJson, storedVersion) = cacheStore.loadCachedFeed()
+        val (cachedJson, storedVersion) = runCatching { cacheStore.loadCachedFeed() }
+            .getOrDefault(null to 0)
         val cachedFeed = cachedJson?.let { json ->
             runCatching { feedAdapter.fromJson(json) }.getOrNull()
         }
@@ -139,7 +141,8 @@ class VpnRepository(
     }
 
     suspend fun getCachedFeed(): VpnFeedResponse? = withContext(Dispatchers.IO) {
-        val (cachedJson, _) = cacheStore.loadCachedFeed()
+        val (cachedJson, _) = runCatching { cacheStore.loadCachedFeed() }
+            .getOrDefault(null to 0)
         cachedJson?.let { json ->
             runCatching { feedAdapter.fromJson(json) }.getOrNull()
         }
@@ -155,6 +158,7 @@ class VpnRepository(
         }
 
     suspend fun probeServer(server: VpnServerDto): ProbeResult = withContext(Dispatchers.IO) {
+      try {
         val upgraded = PayloadHandshakeHelper.openUpgradedSocket(
             server = server,
             vpnService = null,
@@ -176,5 +180,11 @@ class VpnRepository(
                 detail = "Unavailable"
             )
         }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        // A single bad server probe must never crash benchmarking/dashboard.
+        ProbeResult(serverId = server.id, latencyMs = null, reachable = false, detail = "Unavailable")
+      }
     }
 }

@@ -12,7 +12,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 private val Context.aegisDataStore: DataStore<Preferences> by preferencesDataStore(name = "aegis_vpn_prefs")
@@ -170,6 +172,10 @@ class UserPreferencesRepository(private val context: Context) {
             lastSuccessfulEpochMs = prefs[Keys.LAST_SUCCESSFUL_EPOCH_MS] ?: 0L,
             savedFastIps = decodeSavedFastIps(prefs[Keys.SAVED_FAST_IPS_JSON])
         )
+    }.catch { e ->
+        // Corrupted/unreadable DataStore must not crash the UI state flow
+        // (this runs on dashboard first render after activation).
+        if (e is IOException) emit(UserPreferences()) else throw e
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {

@@ -329,7 +329,9 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                             .takeIf { it.viaVpnTunnel && !it.isStale }
                             ?.ipAddress
                         viewModelScope.launch {
-                            preferencesRepository.saveLastSuccessfulServer(serverId, knownExitIp)
+                            runCatching {
+                                preferencesRepository.saveLastSuccessfulServer(serverId, knownExitIp)
+                            }
                         }
                     }
                 }
@@ -419,7 +421,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
 
         // Load cached server feed immediately & start periodic sync
         viewModelScope.launch {
-            val cached = vpnRepository.getCachedFeed()
+            val cached = runCatching { vpnRepository.getCachedFeed() }.getOrNull()
             if (cached != null) {
                 applyFeed(
                     feed = cached,
@@ -453,6 +455,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     // -------------------------------------------------------------------------
 
     private suspend fun initializeLicenseState() {
+      try {
         val local = licenseRepository.getLocalSession()
         val installId = licenseRepository.getInstallationId()
         if (local == null || !local.isActivatedLocally) {
@@ -474,11 +477,20 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
             statusMessage = "Verifying device license…"
         )
         verifyLicenseInternal(userInitiated = false)
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        licenseSlice.update {
+            it.copy(isCheckingInitial = false, isWorking = false,
+                errorMessage = it.errorMessage ?: "Unable to check license. Please try again.")
+        }
+      }
     }
 
     fun activateLicense(rawKey: String) {
         if (licenseSlice.value.isWorking) return
         viewModelScope.launch {
+          try {
             licenseSlice.update {
                 it.copy(
                     isWorking = true,
@@ -527,6 +539,18 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+          } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            licenseSlice.update {
+                it.copy(
+                    isCheckingInitial = false,
+                    isWorking = false,
+                    errorMessage = "Activation failed: ${e.message ?: "Unexpected error"}. Please try again.",
+                    statusMessage = null
+                )
+            }
+          }
         }
     }
 
@@ -548,6 +572,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun verifyLicenseInternal(userInitiated: Boolean) {
+      try {
         lastLicenseVerifyEpochMs = System.currentTimeMillis()
         licenseSlice.update { it.copy(isWorking = true, errorMessage = null) }
         when (val outcome = licenseRepository.verifyExistingLicense()) {
@@ -607,6 +632,14 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        licenseSlice.update {
+            it.copy(isCheckingInitial = false, isWorking = false,
+                errorMessage = "Unable to verify license: ${e.message ?: "Unexpected error"}")
+        }
+      }
     }
 
     fun deactivateLocalLicense() {
@@ -734,9 +767,16 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        when (val result = githubUpdateRepository.checkForUpdate { progress, stage ->
-            appUpdateSlice.update { it.copy(checkProgress = progress, statusMessage = stage) }
-        }) {
+        val result = runCatching {
+            githubUpdateRepository.checkForUpdate { progress, stage ->
+                appUpdateSlice.update { it.copy(checkProgress = progress, statusMessage = stage) }
+            }
+        }.getOrNull()
+        if (result == null) {
+            appUpdateSlice.update { it.copy(isChecking = false, errorMessage = "Unable to check for updates.") }
+            return
+        }
+        when (result) {
             is GitHubUpdateCheckResult.UpdateAvailable -> {
                 val enforcement = updateGraceStore.evaluateEnforcement(
                     remoteVersionCode = result.update.versionCode,
@@ -1003,17 +1043,21 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     // Persist for offline / next-launch display, and record
                     // the exit IP against the connected server.
-                    preferencesRepository.saveLastKnownPublicIp(
-                        ipAddress = res.ipAddress,
-                        countryCode = res.countryCode,
-                        viaVpn = res.viaVpnTunnel,
-                        epochMs = nowMs
-                    )
+                    runCatching {
+                        preferencesRepository.saveLastKnownPublicIp(
+                            ipAddress = res.ipAddress,
+                            countryCode = res.countryCode,
+                            viaVpn = res.viaVpnTunnel,
+                            epochMs = nowMs
+                        )
+                    }
                     if (res.viaVpnTunnel) {
                         VpnStateHolder.state.value.activeServer?.id?.let { serverId ->
-                            preferencesRepository.saveLastSuccessfulServer(serverId, res.ipAddress, nowMs)
-                            // Keep a starred favorite's exit IP current.
-                            preferencesRepository.updateFastIpExitIp(serverId, res.ipAddress)
+                            runCatching {
+                                preferencesRepository.saveLastSuccessfulServer(serverId, res.ipAddress, nowMs)
+                                // Keep a starred favorite's exit IP current.
+                                preferencesRepository.updateFastIpExitIp(serverId, res.ipAddress)
+                            }
                         }
                     }
                     if (userInitiated) {
@@ -1259,6 +1303,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         val protocol = server.protocolLabel.ifBlank { server.protocol }
         val label = if (protocol.isBlank()) region else "$region • $protocol"
         viewModelScope.launch {
+          runCatching {
             preferencesRepository.saveFastIp(
                 SavedFastIp(
                     serverId = server.id,
@@ -1271,12 +1316,13 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                 if (exitIp.isBlank()) "Saved $label to Fast IPs ⭐"
                 else "Saved $exitIp ($label) to Fast IPs ⭐"
             )
+          }
         }
     }
 
     fun removeSavedFastIp(serverId: String) {
         viewModelScope.launch {
-            preferencesRepository.removeFastIp(serverId)
+            runCatching { preferencesRepository.removeFastIp(serverId) }
             emitNotice("Removed from Saved Fast IPs")
         }
     }
@@ -1296,6 +1342,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     private fun checkForConfigUpdate(userInitiated: Boolean) {
         if (feedSlice.value.isCheckingUpdate) return
         viewModelScope.launch {
+          try {
             lastConfigCheckEpochMs = System.currentTimeMillis()
             val hasExisting = feedSlice.value.servers.isNotEmpty()
             feedSlice.update {
@@ -1370,6 +1417,19 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+          } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            // Feed sync runs right after activation; never crash the dashboard.
+            feedSlice.update {
+                it.copy(
+                    isLoading = false,
+                    isCheckingUpdate = false,
+                    error = "Unable to sync server list. Please check your connection.",
+                    configUpdateStatus = "Unable to sync server list."
+                )
+            }
+          }
         }
     }
 
@@ -1436,14 +1496,16 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         if (list.isEmpty()) return
         viewModelScope.launch {
             feedSlice.update { it.copy(isBenchmarking = true) }
-            val results = vpnRepository.benchmarkAllServers(list)
+            val results = runCatching { vpnRepository.benchmarkAllServers(list) }
+                .getOrDefault(emptyMap())
             feedSlice.update { it.copy(latencyMap = results, isBenchmarking = false) }
         }
     }
 
     fun pingSingleServer(server: VpnServerDto) {
         viewModelScope.launch {
-            val probe = vpnRepository.probeServer(server)
+            val probe = runCatching { vpnRepository.probeServer(server) }.getOrNull()
+                ?: return@launch
             feedSlice.update { current ->
                 current.copy(latencyMap = current.latencyMap + (server.id to probe))
             }
@@ -1456,7 +1518,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         selectedServerOverride.value = server.id
         VpnStateHolder.onServerSelected(server)
         viewModelScope.launch {
-            preferencesRepository.setSelectedServerId(server.id)
+            runCatching { preferencesRepository.setSelectedServerId(server.id) }
         }
     }
 

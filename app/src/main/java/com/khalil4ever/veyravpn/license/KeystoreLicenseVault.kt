@@ -8,7 +8,9 @@ import com.squareup.moshi.Json
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.nio.charset.StandardCharsets
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -46,41 +48,68 @@ class KeystoreLicenseVault(context: Context) {
 
     @Synchronized
     fun getOrCreateInstallationId(): String {
-        val existing = loadSession()?.installationId
+        val existing = runCatching { loadSession()?.installationId }.getOrNull()
         if (!existing.isNullOrBlank() && existing.length >= 32) {
             return existing
         }
-        val bytes = ByteArray(24)
-        SecureRandom().nextBytes(bytes)
-        val generated = bytes.joinToString("") { "%02x".format(it) }
-        saveSession(StoredLicenseSession(installationId = generated))
+        // A stored blob exists but could not be read (transient Keystore
+        // failure): do not overwrite a possibly-valid session with a new ID.
+        val hasStoredBlob = runCatching { prefs.contains(KEY_ENCRYPTED_SESSION) }
+            .getOrDefault(false)
+        if (hasStoredBlob) return existing.orEmpty()
+        val generated = runCatching {
+            val bytes = ByteArray(24)
+            SecureRandom().nextBytes(bytes)
+            bytes.joinToString("") { "%02x".format(it) }
+        }.getOrDefault("")
+        if (generated.isNotBlank()) {
+            // Persistence is best-effort: a broken/invalidated Keystore must not
+            // crash activation; the generated ID is still returned for this attempt.
+            runCatching { saveSession(StoredLicenseSession(installationId = generated)) }
+        }
         return generated
     }
 
     @Synchronized
     fun loadSession(): StoredLicenseSession? {
-        val raw = prefs.getString(KEY_ENCRYPTED_SESSION, null) ?: return null
-        return runCatching {
+        val raw = runCatching { prefs.getString(KEY_ENCRYPTED_SESSION, null) }
+            .getOrNull() ?: return null
+        return try {
             val plaintext = decrypt(raw)
             sessionAdapter.fromJson(plaintext)
-        }.getOrElse {
-            // Tampered or key-invalidated blob: wipe immediately
-            prefs.edit().remove(KEY_ENCRYPTED_SESSION).apply()
+        } catch (e: Exception) {
+            // Only wipe on definitive corruption/tampering (bad GCM tag, bad
+            // Base64/format, unparseable JSON). Transient Keystore failures
+            // return null without destroying a possibly-valid session.
+            val definitivelyCorrupt = e is AEADBadTagException ||
+                e is IllegalArgumentException ||
+                e.javaClass.name.contains("JsonDataException") ||
+                e.javaClass.name.contains("JsonEncodingException")
+            if (definitivelyCorrupt) {
+                runCatching { prefs.edit().remove(KEY_ENCRYPTED_SESSION).apply() }
+            }
             null
         }
     }
 
     @Synchronized
     fun saveSession(session: StoredLicenseSession) {
-        val json = sessionAdapter.toJson(session)
-        val encrypted = encrypt(json)
-        prefs.edit().putString(KEY_ENCRYPTED_SESSION, encrypted).apply()
+        runCatching {
+            val json = sessionAdapter.toJson(session)
+            val encrypted = encrypt(json)
+            prefs.edit().putString(KEY_ENCRYPTED_SESSION, encrypted).apply()
+        }
+        // Best-effort: callers keep the in-memory session; never crash on save.
     }
 
     @Synchronized
     fun clearActivationKeepingInstallId() {
-        val installId = getOrCreateInstallationId()
-        saveSession(StoredLicenseSession(installationId = installId))
+        val installId = runCatching { loadSession()?.installationId }.getOrNull()
+        if (!installId.isNullOrBlank()) {
+            saveSession(StoredLicenseSession(installationId = installId))
+        } else {
+            runCatching { prefs.edit().remove(KEY_ENCRYPTED_SESSION).apply() }
+        }
     }
 
     private fun getOrCreateKey(): SecretKey {
@@ -104,7 +133,17 @@ class KeystoreLicenseVault(context: Context) {
 
     private fun encrypt(plaintext: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        } catch (e: InvalidKeyException) {
+            // Key invalidated (e.g. lock-screen change): drop alias, mint fresh
+            // key once and retry. Old ciphertext is already unreadable then.
+            runCatching {
+                KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                    .deleteEntry(KEY_ALIAS)
+            }
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        }
         val iv = cipher.iv
         val ct = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
         val combined = ByteArray(iv.size + ct.size)

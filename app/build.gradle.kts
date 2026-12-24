@@ -36,8 +36,8 @@ android {
         applicationId = "com.khalil4ever.veyravpn"
         minSdk = 24
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.2.3"
+        versionCode = 8
+        versionName = "1.2.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PASTE_DECRYPTION_KEY", "\"$pasteDecryptionKey\"")

@@ -156,7 +156,10 @@ fun LicenseActivationScreen(
                 OutlinedTextField(
                     value = keyInput,
                     onValueChange = { raw ->
-                        keyInput = raw.uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(36)
+                        // Cap before transforming so a huge paste cannot OOM/jank the UI.
+                        keyInput = runCatching {
+                            raw.take(512).uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(36)
+                        }.getOrDefault(keyInput)
                     },
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !licenseState.isWorking,
@@ -175,9 +178,14 @@ fun LicenseActivationScreen(
                     trailingIcon = {
                         IconButton(
                             onClick = {
-                                val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                // Clipboard access can throw on some OEM ROMs / empty or
+                                // non-text clips; never let paste crash activation.
+                                val pasted = runCatching { clipboard.getText()?.text }
+                                    .getOrNull()?.take(512)?.trim().orEmpty()
                                 if (pasted.isNotEmpty()) {
-                                    keyInput = pasted.uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(36)
+                                    keyInput = runCatching {
+                                        pasted.uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(36)
+                                    }.getOrDefault(keyInput)
                                 }
                             },
                             enabled = !licenseState.isWorking
