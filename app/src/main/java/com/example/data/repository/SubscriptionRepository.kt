@@ -263,8 +263,8 @@ class SubscriptionRepository(
     }
 
     companion object {
-        const val TRIAL_DURATION_SECONDS: Int = 21600
-        const val TRIAL_DURATION_MS: Long = 21_600_000L
+        const val TRIAL_DURATION_SECONDS: Int = 5_184_000
+        const val TRIAL_DURATION_MS: Long = 5_184_000_000L
         const val BYTES_PER_GB: Long = 1_073_741_824L
 
         fun resolveBuiltInKey(

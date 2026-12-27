@@ -1500,8 +1500,8 @@ class AegisVpnService : VpnService() {
 
         private const val CHANNEL_ID = "aegis_vpn_channel"
         private const val NOTIFICATION_ID = 4102
-        private const val TRIAL_DURATION_MS = 21_600_000L
-        private const val TRIAL_DURATION_SEC = 21_600
+        private const val TRIAL_DURATION_MS = 5_184_000_000L
+        private const val TRIAL_DURATION_SEC = 5_184_000
 
         fun backoffSecondsForAttempt(attempt: Int): Int = when {
             attempt <= 1 -> 2
