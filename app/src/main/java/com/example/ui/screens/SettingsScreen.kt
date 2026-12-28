@@ -77,6 +77,9 @@ fun SettingsScreen(
     onSetUdpTimeoutSec: (Int) -> Unit,
     onSetUdpHelperEnabled: (Boolean) -> Unit,
     onSetUdpHelperAddress: (String) -> Unit,
+    onSetSmartIpDiscovery: (Boolean) -> Unit = {},
+    onSetSmartRememberSuccessful: (Boolean) -> Unit = {},
+    onSetSmartAutoReconnect: (Boolean) -> Unit = {},
     onOpenUpdates: () -> Unit,
     onOpenAccount: () -> Unit,
     onOpenConnectionDetails: () -> Unit,
@@ -138,6 +141,40 @@ fun SettingsScreen(
                     selectedOption = prefs.themeMode,
                     labelFor = { it.label },
                     onSelect = onSetThemeMode
+                )
+            }
+
+            // Smart Connect: endpoint discovery, history and reconnection.
+            // Only existing authorized servers are tested/selected; the
+            // carrier-assigned mobile IP itself cannot be forced.
+            VeyraSectionLabel("Smart Connect")
+            VeyraSurfaceCard {
+                SettingSwitchRow(
+                    title = "Smart IP Discovery",
+                    subtitle = "Test and rank your existing servers, then auto-select a reachable endpoint",
+                    checked = prefs.smartIpDiscoveryEnabled,
+                    onCheckedChange = onSetSmartIpDiscovery
+                )
+                HorizontalDivider(color = ext.dividerHairline)
+                SettingSwitchRow(
+                    title = "Remember Successful Connections",
+                    subtitle = "Prioritize endpoints that connected successfully on this network type",
+                    checked = prefs.smartRememberSuccessfulEnabled,
+                    onCheckedChange = onSetSmartRememberSuccessful
+                )
+                HorizontalDivider(color = ext.dividerHairline)
+                SettingSwitchRow(
+                    title = "Automatic Reconnection",
+                    subtitle = "Retry other endpoints on failure and reconnect when the network returns",
+                    checked = prefs.smartAutoReconnectEnabled,
+                    onCheckedChange = onSetSmartAutoReconnect
+                )
+                HorizontalDivider(color = ext.dividerHairline)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Status: ${uiState.smartStatus.label}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 

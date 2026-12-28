@@ -9,6 +9,9 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.api.VpnServerDto
+import com.example.smartconnect.EndpointHistory
+import com.example.smartconnect.EndpointHistoryRecord
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
@@ -85,7 +88,15 @@ data class UserPreferences(
     val lastSuccessfulExitIp: String? = null,
     val lastSuccessfulEpochMs: Long = 0L,
     // Starred fast connections (Saved Fast IPs), newest first.
-    val savedFastIps: List<SavedFastIp> = emptyList()
+    val savedFastIps: List<SavedFastIp> = emptyList(),
+    // Smart IP Discovery & Automatic Connection Management. Defaults keep
+    // the feature on; turning discovery off restores the original
+    // (pre-Smart-Connect) connection behaviour exactly.
+    val smartIpDiscoveryEnabled: Boolean = true,
+    val smartRememberSuccessfulEnabled: Boolean = true,
+    val smartAutoReconnectEnabled: Boolean = true,
+    // Verified endpoint outcomes per network type, newest activity first.
+    val endpointHistory: List<EndpointHistoryRecord> = emptyList()
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -123,6 +134,10 @@ class UserPreferencesRepository(private val context: Context) {
         val LAST_SUCCESSFUL_EXIT_IP = stringPreferencesKey("last_successful_exit_ip")
         val LAST_SUCCESSFUL_EPOCH_MS = longPreferencesKey("last_successful_epoch_ms")
         val SAVED_FAST_IPS_JSON = stringPreferencesKey("saved_fast_ips_json")
+        val SMART_IP_DISCOVERY = booleanPreferencesKey("smart_ip_discovery_enabled")
+        val SMART_REMEMBER_SUCCESSFUL = booleanPreferencesKey("smart_remember_successful_enabled")
+        val SMART_AUTO_RECONNECT = booleanPreferencesKey("smart_auto_reconnect_enabled")
+        val ENDPOINT_HISTORY_JSON = stringPreferencesKey("smart_endpoint_history_json")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.aegisDataStore.data.map { prefs ->
@@ -170,7 +185,11 @@ class UserPreferencesRepository(private val context: Context) {
             lastSuccessfulServerId = prefs[Keys.LAST_SUCCESSFUL_SERVER_ID]?.takeIf { it.isNotBlank() },
             lastSuccessfulExitIp = prefs[Keys.LAST_SUCCESSFUL_EXIT_IP]?.takeIf { it.isNotBlank() },
             lastSuccessfulEpochMs = prefs[Keys.LAST_SUCCESSFUL_EPOCH_MS] ?: 0L,
-            savedFastIps = decodeSavedFastIps(prefs[Keys.SAVED_FAST_IPS_JSON])
+            savedFastIps = decodeSavedFastIps(prefs[Keys.SAVED_FAST_IPS_JSON]),
+            smartIpDiscoveryEnabled = prefs[Keys.SMART_IP_DISCOVERY] ?: true,
+            smartRememberSuccessfulEnabled = prefs[Keys.SMART_REMEMBER_SUCCESSFUL] ?: true,
+            smartAutoReconnectEnabled = prefs[Keys.SMART_AUTO_RECONNECT] ?: true,
+            endpointHistory = decodeEndpointHistory(prefs[Keys.ENDPOINT_HISTORY_JSON])
         )
     }.catch { e ->
         // Corrupted/unreadable DataStore must not crash the UI state flow
@@ -387,6 +406,44 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setSmartIpDiscoveryEnabled(enabled: Boolean) {
+        context.aegisDataStore.edit { it[Keys.SMART_IP_DISCOVERY] = enabled }
+    }
+
+    suspend fun setSmartRememberSuccessfulEnabled(enabled: Boolean) {
+        context.aegisDataStore.edit { it[Keys.SMART_REMEMBER_SUCCESSFUL] = enabled }
+    }
+
+    suspend fun setSmartAutoReconnectEnabled(enabled: Boolean) {
+        context.aegisDataStore.edit { it[Keys.SMART_AUTO_RECONNECT] = enabled }
+    }
+
+    /**
+     * Persist one verified endpoint outcome (tunnel CONNECTED, or a real
+     * endpoint/handshake/timeout failure) for Smart endpoint ranking.
+     * Only endpoint + network-type metadata is stored, never credentials,
+     * payloads, or the carrier-assigned device IP.
+     */
+    suspend fun recordEndpointOutcome(
+        server: VpnServerDto,
+        networkType: String,
+        success: Boolean,
+        latencyMs: Int? = null,
+        epochMs: Long = System.currentTimeMillis()
+    ) {
+        context.aegisDataStore.edit { prefs ->
+            val updated = EndpointHistory.recordOutcome(
+                existing = decodeEndpointHistory(prefs[Keys.ENDPOINT_HISTORY_JSON]),
+                server = server,
+                networkType = networkType,
+                success = success,
+                nowEpochMs = epochMs,
+                latencyMs = latencyMs
+            )
+            prefs[Keys.ENDPOINT_HISTORY_JSON] = encodeEndpointHistory(updated)
+        }
+    }
+
     suspend fun clearTrackedBandwidthUsage() {
         context.aegisDataStore.edit { prefs ->
             prefs.remove(Keys.TRACKED_USAGE_SCOPE_KEY)
@@ -407,6 +464,59 @@ class UserPreferencesRepository(private val context: Context) {
                 )
             }
             return array.toString()
+        }
+
+        fun encodeEndpointHistory(list: List<EndpointHistoryRecord>): String {
+            val array = JSONArray()
+            list.forEach { record ->
+                array.put(
+                    JSONObject()
+                        .put("serverId", record.serverId)
+                        .put("endpointHost", record.endpointHost)
+                        .put("endpointPort", record.endpointPort)
+                        .put("protocol", record.protocol)
+                        .put("networkType", record.networkType)
+                        .put("successCount", record.successCount)
+                        .put("failureCount", record.failureCount)
+                        .put("lastSuccessEpochMs", record.lastSuccessEpochMs)
+                        .put("lastFailureEpochMs", record.lastFailureEpochMs)
+                        .put("lastLatencyMs", record.lastLatencyMs ?: JSONObject.NULL)
+                )
+            }
+            return array.toString()
+        }
+
+        fun decodeEndpointHistory(json: String?): List<EndpointHistoryRecord> {
+            if (json.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val array = JSONArray(json)
+                buildList {
+                    for (i in 0 until array.length()) {
+                        val obj = array.optJSONObject(i) ?: continue
+                        val serverId = obj.optString("serverId")
+                        val host = obj.optString("endpointHost")
+                        if (serverId.isBlank() || host.isBlank()) continue
+                        add(
+                            EndpointHistoryRecord(
+                                serverId = serverId,
+                                endpointHost = host,
+                                endpointPort = obj.optInt("endpointPort", 0),
+                                protocol = obj.optString("protocol"),
+                                networkType = obj.optString("networkType"),
+                                successCount = obj.optInt("successCount", 0).coerceAtLeast(0),
+                                failureCount = obj.optInt("failureCount", 0).coerceAtLeast(0),
+                                lastSuccessEpochMs = obj.optLong("lastSuccessEpochMs", 0L),
+                                lastFailureEpochMs = obj.optLong("lastFailureEpochMs", 0L),
+                                lastLatencyMs = if (obj.isNull("lastLatencyMs")) {
+                                    null
+                                } else {
+                                    obj.optInt("lastLatencyMs").takeIf { it > 0 }
+                                }
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
         }
 
         fun decodeSavedFastIps(json: String?): List<SavedFastIp> {

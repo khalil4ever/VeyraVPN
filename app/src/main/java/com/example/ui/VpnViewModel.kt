@@ -17,6 +17,15 @@ import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.FeedLoadResult
 import com.example.data.repository.ProbeResult
 import com.example.data.repository.VpnRepository
+import com.example.smartconnect.EndpointHistoryRecord
+import com.example.smartconnect.SmartConnectPolicy
+import com.example.smartconnect.SmartConnectStatus
+import com.example.smartconnect.SmartEndpointCandidate
+import com.example.smartconnect.SmartEndpointDiscovery
+import com.example.smartconnect.SmartEndpointTester
+import com.example.smartconnect.SmartFailoverMode
+import com.example.smartconnect.SmartNetworkMonitor
+import com.example.smartconnect.SmartReconnectPolicy
 import com.example.vpn.AegisVpnService
 import com.example.vpn.ConnectionStatus
 import com.example.vpn.MobileIpInfo
@@ -140,7 +149,8 @@ data class VpnUiState(
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
     val preferences: UserPreferences = UserPreferences(),
     val tunnelState: VpnTunnelState = VpnTunnelState(),
-    val isDisconnecting: Boolean = false
+    val isDisconnecting: Boolean = false,
+    val smartStatus: SmartConnectStatus = SmartConnectStatus.IDLE
 ) {
     val selectedServer: VpnServerDto?
         get() = servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
@@ -209,6 +219,21 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     private val publicIpSlice = MutableStateFlow(PublicIpUiState())
     private val selectedServerOverride = MutableStateFlow<String?>(null)
     private val isDisconnectingState = MutableStateFlow(false)
+    private val smartStatusSlice = MutableStateFlow(SmartConnectStatus.IDLE)
+
+    // Smart Connect preference/history mirrors for failover ordering, kept
+    // current by the preferences collector below.
+    @Volatile private var smartDiscoveryEnabled: Boolean = true
+    @Volatile private var smartRememberSuccessfulEnabled: Boolean = true
+    @Volatile private var smartAutoReconnectEnabled: Boolean = true
+    @Volatile private var endpointHistoryMirror: List<EndpointHistoryRecord> = emptyList()
+    @Volatile private var lastSuccessfulServerIdMirror: String? = null
+
+    // Network-regain reconnect: armed only by a user-started session that
+    // the network interrupted; cleared by user disconnect/manual selection.
+    private var smartReconnectArmed: Boolean = false
+    private var smartUserDisconnected: Boolean = false
+    private var smartReconnectJob: Job? = null
 
     private var lastConfigCheckEpochMs: Long = 0L
     private var lastAppUpdateCheckEpochMs: Long = 0L
@@ -258,8 +283,11 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         Triple(core, update, lic)
     }.combine(publicIpSlice) { (core, update, lic), pubIp ->
         Pair(Triple(core, update, lic), pubIp)
-    }.combine(isDisconnectingState) { (bundle, pubIp), disconnecting ->
-        val (core, update, lic) = bundle
+    }.combine(smartStatusSlice) { bundle, smartStatus ->
+        bundle to smartStatus
+    }.combine(isDisconnectingState) { (bundle, smartStatus), disconnecting ->
+        val (coreBundle, pubIp) = bundle
+        val (core, update, lic) = coreBundle
         val feed = core.feed
         val prefs = core.prefs
         val tunnel = core.tunnel
@@ -293,7 +321,12 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
             appUpdate = update,
             preferences = prefs,
             tunnelState = tunnel,
-            isDisconnecting = disconnecting && tunnel.status != ConnectionStatus.DISCONNECTED
+            isDisconnecting = disconnecting && tunnel.status != ConnectionStatus.DISCONNECTED,
+            smartStatus = if (prefs.smartIpDiscoveryEnabled) {
+                smartStatus
+            } else {
+                SmartConnectStatus.DISABLED
+            }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -320,10 +353,46 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                 lastStatus = tunnel.status
                 lastServerId = tunnel.activeServer?.id
 
+                smartStatusSlice.value = when {
+                    !smartDiscoveryEnabled -> SmartConnectStatus.DISABLED
+                    tunnel.status == ConnectionStatus.CONNECTED -> SmartConnectStatus.CONNECTED
+                    tunnel.status == ConnectionStatus.RECONNECTING -> SmartConnectStatus.RECONNECTING
+                    tunnel.status == ConnectionStatus.CONNECTING &&
+                        smartStatusSlice.value != SmartConnectStatus.TESTING_ENDPOINTS ->
+                        SmartConnectStatus.CONNECTING
+                    tunnel.status == ConnectionStatus.ERROR && !failoverActive ->
+                        SmartConnectStatus.FAILED
+                    tunnel.status == ConnectionStatus.DISCONNECTED &&
+                        smartStatusSlice.value != SmartConnectStatus.WAITING_FOR_NETWORK ->
+                        SmartConnectStatus.IDLE
+                    else -> smartStatusSlice.value
+                }
+
                 if (becameConnected) {
                     // Remember this server (and exit IP if already known) so
                     // the next launch defaults to it for one-tap reconnect.
                     endFailoverSession()
+                    smartReconnectArmed = true
+                    smartUserDisconnected = false
+                    // Connection verification: only a tunnel that actually
+                    // reached CONNECTED counts as a successful endpoint.
+                    if (SmartConnectPolicy.shouldRecordHistory(
+                            smartDiscoveryEnabled, smartRememberSuccessfulEnabled
+                        )
+                    ) {
+                        tunnel.activeServer?.let { server ->
+                            viewModelScope.launch {
+                                runCatching {
+                                    preferencesRepository.recordEndpointOutcome(
+                                        server = server,
+                                        networkType = mobileIpState.value.networkType,
+                                        success = true,
+                                        latencyMs = feedSlice.value.latencyMap[server.id]?.latencyMs
+                                    )
+                                }
+                            }
+                        }
+                    }
                     tunnel.activeServer?.id?.let { serverId ->
                         val knownExitIp = publicIpSlice.value
                             .takeIf { it.viaVpnTunnel && !it.isStale }
@@ -357,6 +426,27 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
             NetworkIpMonitor.observeMobileIp(getApplication()).collect { info ->
                 val prev = mobileIpState.value
                 mobileIpState.value = info
+                val snapshot = SmartNetworkMonitor.snapshot(info)
+                val prevSnapshot = SmartNetworkMonitor.snapshot(prev)
+                if (prevSnapshot.isConnected && !snapshot.isConnected) {
+                    // Network lost mid-session: arm Smart reconnect. The VPN
+                    // service still handles live tunnel refresh itself; this
+                    // only covers a session that ends while offline.
+                    val tunnelStatus = VpnStateHolder.state.value.status
+                    if (tunnelStatus == ConnectionStatus.CONNECTED ||
+                        tunnelStatus == ConnectionStatus.CONNECTING ||
+                        tunnelStatus == ConnectionStatus.RECONNECTING ||
+                        failoverActive
+                    ) {
+                        smartReconnectArmed = true
+                        if (smartDiscoveryEnabled) {
+                            smartStatusSlice.value = SmartConnectStatus.WAITING_FOR_NETWORK
+                        }
+                    }
+                }
+                if (!prevSnapshot.isConnected && snapshot.isConnected) {
+                    scheduleSmartReconnectIfNeeded()
+                }
                 if (prev.networkType != info.networkType || prev.isConnected != info.isConnected) {
                     PayloadHandshakeHelper.clearHostCache()
                     if (info.isConnected) {
@@ -388,6 +478,16 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
                 savedFastIpServerIds = prefs.savedFastIps.map { it.serverId }
+                smartDiscoveryEnabled = prefs.smartIpDiscoveryEnabled
+                smartRememberSuccessfulEnabled = prefs.smartRememberSuccessfulEnabled
+                smartAutoReconnectEnabled = prefs.smartAutoReconnectEnabled
+                endpointHistoryMirror = prefs.endpointHistory
+                lastSuccessfulServerIdMirror = prefs.lastSuccessfulServerId
+                if (!prefs.smartIpDiscoveryEnabled) {
+                    smartStatusSlice.value = SmartConnectStatus.DISABLED
+                } else if (smartStatusSlice.value == SmartConnectStatus.DISABLED) {
+                    smartStatusSlice.value = SmartConnectStatus.IDLE
+                }
                 val ip = prefs.lastKnownPublicIp
                 if (!ip.isNullOrBlank()) {
                     val cached = PublicIpUiState(
@@ -1099,8 +1199,24 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     // Auto-failover: keep trying different servers until one connects
     // -------------------------------------------------------------------------
 
+    private fun smartFailoverMode(): SmartFailoverMode =
+        SmartConnectPolicy.failoverMode(smartDiscoveryEnabled, smartAutoReconnectEnabled)
+
     private fun beginFailoverSession(origin: VpnServerDto) {
         failoverGeneration++
+        smartReconnectArmed = true
+        smartUserDisconnected = false
+        if (smartFailoverMode() == SmartFailoverMode.NONE) {
+            // Smart Connect on, automatic reconnection off: try only the
+            // chosen endpoint. The service's own same-server reconnect
+            // setting still applies, exactly as before.
+            failoverActive = false
+            failoverHandlingInProgress = false
+            failoverAttemptCount = 1
+            failoverOriginServer = origin
+            failoverCurrentServerId = origin.id
+            return
+        }
         failoverActive = true
         failoverHandlingInProgress = false
         failoverAttemptCount = 1
@@ -1170,7 +1286,7 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         ).any { msg.contains(it) }
     }
 
-    private fun nextFailoverServer(): VpnServerDto? {
+    private fun originalFailoverCandidates(): List<VpnServerDto> {
         val origin = failoverOriginServer
         return feedSlice.value.servers
             .withIndex()
@@ -1207,8 +1323,27 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
                     { (index, _) -> index }
                 )
             )
-            .firstOrNull()?.value
+            .map { it.value }
     }
+
+    /**
+     * Smart-ranked failover candidates: verified history on this network
+     * type, Saved Fast IPs, last successful server, similarity to the origin
+     * and existing probe results. Only authorized feed endpoints, excluding
+     * everything already tried in this session.
+     */
+    private fun smartFailoverCandidates(): List<SmartEndpointCandidate> =
+        SmartEndpointDiscovery.candidates(
+            servers = feedSlice.value.servers,
+            history = if (smartRememberSuccessfulEnabled) endpointHistoryMirror else emptyList(),
+            networkType = mobileIpState.value.networkType,
+            savedFastIpServerIds = savedFastIpServerIds,
+            lastSuccessfulServerId = lastSuccessfulServerIdMirror,
+            origin = failoverOriginServer,
+            probeResults = feedSlice.value.latencyMap,
+            excludedServerIds = failoverTriedServerIds.toSet(),
+            excludedHosts = failoverTriedHosts.toSet()
+        )
 
     private fun handleFailoverFailure(
         failedServer: VpnServerDto?,
@@ -1223,14 +1358,55 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (!refreshMobileIp().isConnected) {
+            // Offline is a network condition, not an endpoint failure: do
+            // not record it against the endpoint. Arm Smart reconnect so
+            // the session resumes when the network returns.
+            smartReconnectArmed = true
+            if (smartDiscoveryEnabled) {
+                smartStatusSlice.value = SmartConnectStatus.WAITING_FOR_NETWORK
+            }
             endFailoverSession()
             return
         }
+
+        // Verified endpoint failure (handshake/timeout/tunnel error).
+        if (failedServer != null &&
+            SmartConnectPolicy.shouldRecordHistory(
+                smartDiscoveryEnabled, smartRememberSuccessfulEnabled
+            )
+        ) {
+            val networkType = mobileIpState.value.networkType
+            viewModelScope.launch {
+                runCatching {
+                    preferencesRepository.recordEndpointOutcome(
+                        server = failedServer,
+                        networkType = networkType,
+                        success = false
+                    )
+                }
+            }
+        }
+
+        val mode = smartFailoverMode()
         val maxAttempts = minOf(feedSlice.value.servers.size, MAX_FAILOVER_ATTEMPTS)
-        val next = if (failoverAttemptCount < maxAttempts) nextFailoverServer() else null
-        if (next == null) {
+        val smartCandidates = if (mode == SmartFailoverMode.SMART) {
+            smartFailoverCandidates()
+        } else {
+            emptyList()
+        }
+        val originalCandidates = if (mode == SmartFailoverMode.ORIGINAL) {
+            originalFailoverCandidates()
+        } else {
+            emptyList()
+        }
+        val hasNext = failoverAttemptCount < maxAttempts &&
+            (smartCandidates.isNotEmpty() || originalCandidates.isNotEmpty())
+        if (!hasNext) {
             val tried = failoverAttemptCount
             endFailoverSession()
+            if (smartDiscoveryEnabled) {
+                smartStatusSlice.value = SmartConnectStatus.FAILED
+            }
             val label = failedServer?.let { it.regionName.ifBlank { it.profileName } }
             emitNotice(
                 "Couldn't connect after trying $tried server" +
@@ -1247,6 +1423,41 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
         failoverJob = viewModelScope.launch {
             delay(FAILOVER_DELAY_MS)
             if (!failoverActive || generation != failoverGeneration) return@launch
+
+            val next: VpnServerDto = if (mode == SmartFailoverMode.SMART) {
+                // Test ranked endpoints with the existing protocol
+                // handshake probe (sequential, capped). A probe pass picks
+                // that endpoint; if probing is inconclusive on this
+                // network, still try the best-ranked endpoint rather than
+                // giving up — the tunnel attempt is the final verifier.
+                smartStatusSlice.value = SmartConnectStatus.TESTING_ENDPOINTS
+                val tester = SmartEndpointTester { server ->
+                    vpnRepository.probeServer(server)
+                }
+                val (winner, results) = runCatching {
+                    tester.firstReachable(smartCandidates)
+                }.getOrDefault(null to emptyList())
+                if (!failoverActive || generation != failoverGeneration) return@launch
+                if (results.isNotEmpty()) {
+                    feedSlice.update { current ->
+                        current.copy(
+                            latencyMap = current.latencyMap + results.associate { result ->
+                                result.serverId to ProbeResult(
+                                    serverId = result.serverId,
+                                    latencyMs = result.latencyMs,
+                                    reachable = result.reachable,
+                                    detail = result.detail
+                                )
+                            }
+                        )
+                    }
+                }
+                (winner ?: smartCandidates.first()).server
+            } else {
+                originalCandidates.first()
+            }
+
+            if (!failoverActive || generation != failoverGeneration) return@launch
             failoverAttemptCount++
             markServerTried(next)
             val name = next.regionName.ifBlank { next.profileName }.ifBlank { "next server" }
@@ -1255,9 +1466,64 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
             VpnStateHolder.appendDiagnostic(
                 "Trying next server… $name $protocol (${failoverAttemptCount}/$maxAttempts)"
             )
+            if (smartDiscoveryEnabled) {
+                smartStatusSlice.value = SmartConnectStatus.RECONNECTING
+            }
             failoverHandlingInProgress = false
             failoverCurrentServerId = next.id
             startConnectAttempt(next.id, isFailoverAttempt = true)
+        }
+    }
+
+    /**
+     * Resume a user-started session that the network interrupted, once the
+     * network returns. Debounced, single-flight, and only when the tunnel
+     * is idle — the VPN service's own network-change refresh and same-server
+     * reconnect always take precedence while it is still working.
+     */
+    private fun scheduleSmartReconnectIfNeeded() {
+        if (smartReconnectJob?.isActive == true) return
+        val tunnelStatus = VpnStateHolder.state.value.status
+        val tunnelIdle = tunnelStatus == ConnectionStatus.DISCONNECTED ||
+            tunnelStatus == ConnectionStatus.ERROR
+        if (!SmartConnectPolicy.shouldAutoReconnectOnNetworkRegain(
+                smartDiscoveryEnabled = smartDiscoveryEnabled,
+                smartAutoReconnectEnabled = smartAutoReconnectEnabled,
+                armedByInterruptedSession = smartReconnectArmed,
+                userDisconnected = smartUserDisconnected,
+                tunnelIdle = tunnelIdle,
+                licenseActivated = licenseSlice.value.isActivated
+            )
+        ) {
+            return
+        }
+        smartReconnectJob = viewModelScope.launch {
+            delay(SmartReconnectPolicy.NETWORK_REGAIN_DEBOUNCE_MS)
+            val statusNow = VpnStateHolder.state.value.status
+            val stillIdle = statusNow == ConnectionStatus.DISCONNECTED ||
+                statusNow == ConnectionStatus.ERROR
+            if (!mobileIpState.value.isConnected || !stillIdle ||
+                !smartReconnectArmed || smartUserDisconnected
+            ) {
+                return@launch
+            }
+            val origin = VpnStateHolder.state.value.activeServer
+                ?: feedSlice.value.servers.firstOrNull { it.id == lastSuccessfulServerIdMirror }
+            val best = SmartEndpointDiscovery.bestCandidate(
+                servers = feedSlice.value.servers,
+                history = if (smartRememberSuccessfulEnabled) endpointHistoryMirror else emptyList(),
+                networkType = mobileIpState.value.networkType,
+                savedFastIpServerIds = savedFastIpServerIds,
+                lastSuccessfulServerId = lastSuccessfulServerIdMirror,
+                origin = origin,
+                probeResults = feedSlice.value.latencyMap
+            )?.server ?: origin ?: uiState.value.selectedServer ?: return@launch
+
+            smartReconnectArmed = false
+            smartStatusSlice.value = SmartConnectStatus.RECONNECTING
+            emitNotice("Network back • Smart Connect reconnecting…")
+            VpnStateHolder.appendDiagnostic("Network back • Smart Connect reconnecting…")
+            startConnectAttempt(best.id, isFailoverAttempt = false)
         }
     }
 
@@ -1515,6 +1781,8 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     fun selectServer(server: VpnServerDto) {
         // Manual selection takes over from any auto-failover in progress.
         cancelFailover()
+        smartReconnectArmed = false
+        smartReconnectJob?.cancel()
         selectedServerOverride.value = server.id
         VpnStateHolder.onServerSelected(server)
         viewModelScope.launch {
@@ -1630,8 +1898,17 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectVpn() {
-        // User disconnect/cancel stops auto-failover immediately.
+        // User disconnect/cancel stops auto-failover immediately and must
+        // never be undone by Smart network-regain reconnection.
         cancelFailover()
+        smartReconnectArmed = false
+        smartUserDisconnected = true
+        smartReconnectJob?.cancel()
+        smartStatusSlice.value = if (smartDiscoveryEnabled) {
+            SmartConnectStatus.IDLE
+        } else {
+            SmartConnectStatus.DISABLED
+        }
         pendingConnectJob?.cancel()
         pendingConnectJob = null
         val status = VpnStateHolder.state.value.status
@@ -1682,4 +1959,13 @@ class VpnViewModel(application: Application) : AndroidViewModel(application) {
     fun setUdpHelperAllPorts(allPorts: Boolean) = viewModelScope.launch { preferencesRepository.setUdpHelperAllPorts(allPorts) }
     fun setBlockQuicUdp(block: Boolean) = viewModelScope.launch { preferencesRepository.setBlockQuicUdp(block) }
     fun setUdpSessionTimeoutSec(timeoutSec: Int) = viewModelScope.launch { preferencesRepository.setUdpSessionTimeoutSec(timeoutSec) }
+    fun setSmartIpDiscoveryEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferencesRepository.setSmartIpDiscoveryEnabled(enabled)
+    }
+    fun setSmartRememberSuccessfulEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferencesRepository.setSmartRememberSuccessfulEnabled(enabled)
+    }
+    fun setSmartAutoReconnectEnabled(enabled: Boolean) = viewModelScope.launch {
+        preferencesRepository.setSmartAutoReconnectEnabled(enabled)
+    }
 }
