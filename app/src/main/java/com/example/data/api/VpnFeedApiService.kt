@@ -19,7 +19,7 @@ import retrofit2.http.Headers
 interface VpnFeedApiService {
 
     @Headers("Cache-Control: no-cache")
-    @GET("YZYmvdgW")
+    @GET("https://raw.githubusercontent.com/khalil4ever/VeyraVPN/main/feed/vpn_feed.json")
     suspend fun getVpnFeed(): VpnFeedResponse
 
     @Headers("Cache-Control: no-cache")
@@ -102,8 +102,14 @@ private class EncryptedPasteConverterFactory(
             if (rawPayload.isEmpty()) {
                 throw IOException("Empty encrypted response.")
             }
-            val decryptedJson = PasteDecryptor.decryptAes256GcmToUtf8(rawPayload, decryptionKeyBase64)
-            adapter.fromJson(decryptedJson)
+            // VPN feed is plain JSON from Khalil's GitHub repo; app-update and
+            // subscription endpoints remain encrypted paste payloads.
+            val json = if (rawPayload.startsWith("{")) {
+                rawPayload
+            } else {
+                PasteDecryptor.decryptAes256GcmToUtf8(rawPayload, decryptionKeyBase64)
+            }
+            adapter.fromJson(json)
                 ?: throw IOException("Decrypted JSON payload is empty.")
         }
     }
